@@ -138,7 +138,20 @@ public final class UNet {
 
     /** Loads a model from a diffusers model folder (config.json + diffusion_pytorch_model.safetensors). */
     public static UNet load(String name, Path configJson, Path safetensors) throws IOException {
-        return new UNet(name, UNetConfig.load(configJson), Safetensors.open(safetensors));
+        return load(name, configJson, safetensors, true);
+    }
+
+    /**
+     * @param convData false to skip reading conv weights (they get shapes only, {@code data == null}): for a GPU
+     *                 backend that uploads them from its own prepared-weight cache.
+     */
+    public static UNet load(String name, Path configJson, Path safetensors, boolean convData) throws IOException {
+        SKIP_CONV_DATA.set(!convData);
+        try {
+            return new UNet(name, UNetConfig.load(configJson), Safetensors.open(safetensors));
+        } finally {
+            SKIP_CONV_DATA.remove();
+        }
     }
 
     public String name() {
@@ -206,9 +219,12 @@ public final class UNet {
         return b;
     }
 
+    private static final ThreadLocal<Boolean> SKIP_CONV_DATA = ThreadLocal.withInitial(() -> false);
+
     private static ConvWeight conv(Safetensors st, String key, int cout, int cin, int k, float gain) throws IOException {
         int[] expected = k == 0 ? new int[]{cout, cin} : new int[]{cout, cin, k, k};
         checkShape(st, key, expected);
+        if (SKIP_CONV_DATA.get()) return new ConvWeight(key, cout, cin, k, null);
         float[] raw = st.read(key);
         return new ConvWeight(key, cout, cin, k, ConvWeight.foldMp(raw, cin * k * k, gain));
     }

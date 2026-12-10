@@ -51,6 +51,14 @@ public final class InferenceBackend {
         LOG.info("Terrain diffusion inference backend: {}", description);
     }
 
+    /**
+     * Where the backend caches a model's prepared weights, or null if it has no such cache (CPU). If the file exists,
+     * the model can be loaded without its conv weight data.
+     */
+    public static synchronized java.nio.file.Path weightCacheFile(String modelName, java.nio.file.Path safetensors) {
+        return ops() instanceof VulkanOps v ? v.weightCacheFile(modelName, safetensors) : null;
+    }
+
     /** Human-readable backend description for logs, e.g. "Vulkan: NVIDIA GeForce RTX 5070 Ti, NV2". */
     public static synchronized String describe() {
         return description;
@@ -61,9 +69,14 @@ public final class InferenceBackend {
      * dropped to save heap), so the first terrain request doesn't pay for it.
      */
     public static synchronized void prepare(UNet model) {
+        prepare(model, null);
+    }
+
+    /** As {@link #prepare(UNet)}, using or writing a GPU backend's prepared-weight cache ({@link #weightCacheFile}). */
+    public static synchronized void prepare(UNet model, java.nio.file.Path weightCache) {
         Ops o = ops();
         if (o instanceof VulkanOps v) {
-            v.prepare(model);
+            v.prepare(model, weightCache);
             model.releaseHostWeights();
         } else if (o instanceof CpuOps c) {
             c.prepare(model);

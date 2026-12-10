@@ -3,6 +3,7 @@ package com.github.xandergos.terraindiffusionmc.pipeline;
 import com.github.xandergos.terraindiffusionmc.nn.UNet;
 
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 
 /** One of the pipeline's diffusion models, run on the shared {@link InferenceBackend}. */
@@ -12,14 +13,35 @@ public final class NnModel {
     /** Loads {@code <name>_model.config.json} and {@code <name>_model.safetensors} from the model directory. */
     public NnModel(String name) {
         long start = System.currentTimeMillis();
-        try {
-            this.net = UNet.load(name,
-                    ModelAssetManager.resolveAssetPath(name + "_model.config.json"),
-                    ModelAssetManager.resolveAssetPath(name + "_model.safetensors"));
-        } catch (IOException e) {
-            throw new IllegalStateException("Failed to load model '" + name + "'", e);
+        Path config = ModelAssetManager.resolveAssetPath(name + "_model.config.json");
+        Path weights = ModelAssetManager.resolveAssetPath(name + "_model.safetensors");
+        // GPU backends cache the converted weights; with a cache the fp32 conv weights needn't be read at all.
+        Path cache = InferenceBackend.weightCacheFile(name, weights);
+        UNet loaded = null;
+        if (cache != null && Files.isRegularFile(cache)) {
+            try {
+                loaded = UNet.load(name, config, weights, false);
+                InferenceBackend.prepare(loaded, cache);
+            } catch (IOException | RuntimeException e) {
+                com.github.xandergos.terraindiffusionmc.Logs.get(NnModel.class)
+                        .warn("Ignoring prepared weight cache {} ({}); converting again", cache, e.toString());
+                try {
+                    Files.deleteIfExists(cache);
+                } catch (IOException ignored) {
+                    // rewritten below anyway
+                }
+                loaded = null;
+            }
         }
-        InferenceBackend.prepare(net);
+        if (loaded == null) {
+            try {
+                loaded = UNet.load(name, config, weights);
+            } catch (IOException e) {
+                throw new IllegalStateException("Failed to load model '" + name + "'", e);
+            }
+            InferenceBackend.prepare(loaded, cache);
+        }
+        this.net = loaded;
         com.github.xandergos.terraindiffusionmc.Logs.get(NnModel.class)
                 .info("Model '{}' ready in {} ms", name, System.currentTimeMillis() - start);
     }

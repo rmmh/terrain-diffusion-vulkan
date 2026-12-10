@@ -9,8 +9,15 @@ import com.github.xandergos.terraindiffusionmc.nn.UNet;
 import com.github.xandergos.terraindiffusionmc.Logs;
 import org.slf4j.Logger;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.channels.FileChannel;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
@@ -111,7 +118,7 @@ public final class VulkanOps implements Ops, AutoCloseable {
         final VulkanDevice.Buffer modWeights;  // fp32 [E][rows]
         final VulkanDevice.Buffer modSegments; // int [segments][2]
 
-        ModelWeights(UNet model) {
+        ModelWeights(UNet model, Path cacheFile) {
             modulation = model.modulation();
             Modulation m = modulation;
             float[] wt = new float[m.weight.length];
@@ -133,21 +140,38 @@ public final class VulkanOps implements Ops, AutoCloseable {
             int elem = convPath == ConvPath.F32 ? 4 : 2;
             long total = 0;
             for (ConvWeight w : ws) {
-                long bytes = (long) elem * w.data.length;
+                long bytes = (long) elem * w.numel();
                 ranges.put(w, new long[]{total, bytes});
                 total += align(bytes);
             }
             buffer = dev.createDeviceBuffer(total);
             // Upload in chunks through a host-visible staging buffer, in the layout the conv path expects.
             long chunk = Math.min(total, 64L << 20);
-            for (ConvWeight w : ws) chunk = Math.max(chunk, align((long) elem * w.data.length));
+            for (ConvWeight w : ws) chunk = Math.max(chunk, align((long) elem * w.numel()));
+            boolean fromCache = ws.stream().anyMatch(w -> w.data == null);
+            if (fromCache) {
+                uploadFromCache(cacheFile, total, chunk);
+                return;
+            }
+            FileChannel cacheOut = null;
+            Path cacheTmp = null;
+            if (cacheFile != null) {
+                try {
+                    Files.createDirectories(cacheFile.getParent());
+                    cacheTmp = Files.createTempFile(cacheFile.getParent(), cacheFile.getFileName().toString(), ".tmp");
+                    cacheOut = FileChannel.open(cacheTmp, StandardOpenOption.WRITE);
+                } catch (IOException e) {
+                    LOG.warn("Can't write the weight cache {}: {}", cacheFile, e.toString());
+                    cacheTmp = null;
+                }
+            }
             try (VulkanDevice.Buffer staging = dev.createHostBuffer(chunk)) {
                 int i = 0;
                 while (i < ws.size()) {
                     long used = 0;
                     long dstStart = ranges.get(ws.get(i))[0];
                     int j = i;
-                    while (j < ws.size() && used + align((long) elem * ws.get(j).data.length) <= chunk) {
+                    while (j < ws.size() && used + align((long) elem * ws.get(j).numel()) <= chunk) {
                         ConvWeight w = ws.get(j);
                         switch (convPath) {
                             case F32 -> {
@@ -163,13 +187,70 @@ public final class VulkanOps implements Ops, AutoCloseable {
                                 staging.mapped.write(used, t, 0, t.length);
                             }
                         }
-                        used += align((long) elem * w.data.length);
+                        used += align((long) elem * w.numel());
                         j++;
                     }
                     long size = used;
                     dev.runOnce(rec -> rec.copy(staging.handle, 0, buffer.handle, dstStart, size));
+                    if (cacheOut != null) {
+                        try {
+                            ByteBuffer bytes = staging.mapped.getByteBuffer(0, size);
+                            long pos = dstStart;
+                            while (bytes.hasRemaining()) pos += cacheOut.write(bytes, pos);
+                        } catch (IOException e) {
+                            LOG.warn("Can't write the weight cache {}: {}", cacheFile, e.toString());
+                            closeQuietly(cacheOut);
+                            cacheOut = null;
+                        }
+                    }
                     i = j;
                 }
+            }
+            if (cacheOut != null) {
+                try {
+                    cacheOut.truncate(total);
+                    cacheOut.force(false);
+                    cacheOut.close();
+                    // Atomic, so servers starting together never read a half-written cache.
+                    Files.move(cacheTmp, cacheFile, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                    LOG.info("Wrote prepared weight cache {}", cacheFile.getFileName());
+                    cacheTmp = null;
+                } catch (IOException e) {
+                    LOG.warn("Can't write the weight cache {}: {}", cacheFile, e.toString());
+                    closeQuietly(cacheOut);
+                }
+            }
+            if (cacheTmp != null) {
+                try {
+                    Files.deleteIfExists(cacheTmp);
+                } catch (IOException ignored) {
+                    // best effort
+                }
+            }
+        }
+
+        /** Streams a prepared-weight cache file (the device buffer's exact image) into the device buffer. */
+        private void uploadFromCache(Path file, long total, long chunk) {
+            try (FileChannel in = FileChannel.open(file, StandardOpenOption.READ);
+                 VulkanDevice.Buffer staging = dev.createHostBuffer(chunk)) {
+                if (in.size() != total) throw new IOException("size " + in.size() + ", expected " + total);
+                for (long off = 0; off < total; off += chunk) {
+                    long size = Math.min(chunk, total - off);
+                    ByteBuffer dst = staging.mapped.getByteBuffer(0, size);
+                    long pos = off;
+                    while (dst.hasRemaining()) {
+                        int n = in.read(dst, pos);
+                        if (n < 0) throw new IOException("unexpected end of file");
+                        pos += n;
+                    }
+                    long o = off;
+                    dev.runOnce(rec -> rec.copy(staging.handle, 0, buffer.handle, o, size));
+                }
+            } catch (IOException e) {
+                buffer.close();
+                modWeights.close();
+                modSegments.close();
+                throw new UncheckedIOException("Bad weight cache " + file, e);
             }
         }
 
@@ -414,6 +495,33 @@ public final class VulkanOps implements Ops, AutoCloseable {
         return dev.deviceName();
     }
 
+    /** Bump when the prepared layout or its conversion changes. */
+    private static final int WEIGHT_CACHE_VERSION = 1;
+
+    /**
+     * Where this backend caches a model's prepared (converted, device-layout) conv weights: next to the source in
+     * {@code prepared/}, keyed by model, conv path, alignment and the source file's size and modification time.
+     */
+    public Path weightCacheFile(String modelName, Path safetensors) {
+        try {
+            long size = Files.size(safetensors);
+            long mtime = Files.getLastModifiedTime(safetensors).toMillis();
+            String key = String.format("%s-%s-a%d-v%d-%x-%x.bin", modelName, convPath.name().toLowerCase(), ALIGN,
+                    WEIGHT_CACHE_VERSION, size, mtime);
+            return safetensors.toAbsolutePath().getParent().resolve("prepared").resolve(key);
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    private static void closeQuietly(AutoCloseable c) {
+        try {
+            c.close();
+        } catch (Exception ignored) {
+            // best effort
+        }
+    }
+
     private static long align(long v) {
         return (v + ALIGN - 1) / ALIGN * ALIGN;
     }
@@ -424,9 +532,18 @@ public final class VulkanOps implements Ops, AutoCloseable {
 
     /** Uploads a model's weights to the device (done lazily on first use otherwise). */
     public void prepare(UNet model) {
+        prepare(model, null);
+    }
+
+    /**
+     * As {@link #prepare(UNet)}, with a prepared-weight cache: if the model was loaded without conv weight data, they
+     * are read from {@code cacheFile} (see {@link #weightCacheFile}); otherwise they are converted and the cache is
+     * written there. {@code null} disables caching.
+     */
+    public void prepare(UNet model, Path cacheFile) {
         if (modelWeights.containsKey(model)) return;
         long t = System.nanoTime();
-        modelWeights.put(model, new ModelWeights(model));
+        modelWeights.put(model, new ModelWeights(model, cacheFile));
         LOG.info("Uploaded '{}' weights to Vulkan device in {} ms", model.name(), (System.nanoTime() - t) / 1_000_000);
     }
 

@@ -15,7 +15,7 @@ public final class ConvWeight {
     public volatile Object backendData;
 
     public ConvWeight(String name, int cout, int cin, int k, float[] data) {
-        if (data.length != cout * cin * k * k) {
+        if (data != null && data.length != cout * cin * k * k) {
             throw new IllegalArgumentException("Weight '" + name + "' size mismatch");
         }
         this.name = name;
@@ -23,6 +23,11 @@ public final class ConvWeight {
         this.cin = cin;
         this.k = k;
         this.data = data;
+    }
+
+    /** Number of weights. */
+    public int numel() {
+        return cout * cin * k * k;
     }
 
     /** Drops the host copy once a GPU backend has uploaded it. */
