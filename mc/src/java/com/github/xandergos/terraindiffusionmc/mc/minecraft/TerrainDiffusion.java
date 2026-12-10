@@ -54,7 +54,7 @@ public final class TerrainDiffusion {
   public static void overworldLoaded(ServerLevel level) {
     if (initialized == level || level.dimension() != Level.OVERWORLD || !isTerrainDiffusion(level)) return;
     initialized = level;
-    Lifecycle.overworldLoaded(level.getSeed(), WorldScaleData.scaleFor(level));
+    Lifecycle.overworldLoaded(level.getSeed(), WorldScaleData.settingsFor(level));
   }
 
   /** Picks a land spawn for new Terrain Diffusion worlds; returns false to leave spawn to vanilla. */

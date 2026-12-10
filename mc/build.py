@@ -4,7 +4,7 @@
 Like mage (../mage/mod/build.py): the Minecraft-independent core (src/main/java minus the Loom-only Fabric 1.21.11
 files) compiles once, for Java 17. The Minecraft-facing adapter (mc/src/java, written against the newest release,
 with per-release overrides in mc/src/versions/<overlay>/) compiles once per release in versions.json against that
-release's official server jar, into its own package. A Mixin config plugin picks the running release's adapter at
+release's official server jar (the client screen and its mixins against the official client jar), into its own package. A Mixin config plugin picks the running release's adapter at
 startup, so one jar serves every listed release on Fabric, Quilt, Forge and NeoForge, without Fabric API.
 
 Each release also gets its own worldgen data, derived from its vanilla data by mc/datagen.py and served by the
@@ -99,6 +99,17 @@ def server(version, offline):
     return jars, vanilla
 
 
+def client(version, offline):
+    """The release's official client jar (unobfuscated on 26.x), for the world-creation screen and client mixins."""
+    spec = VERSIONS[version]['client']
+    archive = CACHE / 'client' / version / 'client.jar'
+    fetch(spec['url'], archive, offline)
+    if hashlib.sha1(archive.read_bytes()).hexdigest() != spec['sha1']:
+        archive.unlink()
+        raise SystemExit(f'Minecraft {version} client checksum mismatch')
+    return archive
+
+
 def gradle_outputs():
     """Shaders (glslc) and the model asset manifest are produced by the Gradle build; reuse them."""
     env = dict(os.environ, JAVA_HOME=os.environ.get('TD_GRADLE_JAVA_HOME', '/usr/lib/jvm/java-21-openjdk'))
@@ -122,13 +133,20 @@ def template(text, extra):
     return text
 
 
+# Adapter source packages under mc/src/java/<PACKAGE>/ and whether they need the client jar.
+ADAPTER_PACKAGES = (('minecraft', False), ('mixin', False), ('client', True), ('mixin/client', True))
+
+
 def adapter_sources(version, generated):
-    """This release's adapter: base sources with its overlays applied, moved into its own package."""
+    """This release's adapter: base sources with its overlays applied, moved into its own package.
+
+    Returns (common, client) source lists; client sources (the world-creation screen and its mixins) compile against
+    the client jar and their mixins go in the config's client list."""
     spec = VERSIONS[version]
     namespace = spec['namespace']
     base = MC / 'src' / 'java'
-    out = []
-    for package in ('minecraft', 'mixin'):
+    out = ([], [])
+    for package, client_side in ADAPTER_PACKAGES:
         for original in sorted((base / PACKAGE / package).glob('*.java')):
             relative = original.relative_to(base)
             selected = original
@@ -136,15 +154,19 @@ def adapter_sources(version, generated):
                 override = MC / 'src/versions' / overlay / relative
                 if override.exists():
                     selected = override
+            if not selected.read_text().strip():
+                continue  # an empty overlay file removes the class for this release
             text = (selected.read_text()
                     .replace('terraindiffusionmc.mc.minecraft', f'terraindiffusionmc.mc.{namespace}.minecraft')
+                    .replace('terraindiffusionmc.mc.client', f'terraindiffusionmc.mc.{namespace}.client')
                     .replace('terraindiffusionmc.mc.mixin', f'terraindiffusionmc.mc.adapters.{namespace}')
                     .replace('__ADAPTER_NAMESPACE__', namespace))
-            target_package = (f'{namespace}/minecraft' if package == 'minecraft' else f'adapters/{namespace}')
+            target_package = (f'adapters/{namespace}' + package[len('mixin'):] if package.startswith('mixin')
+                              else f'{namespace}/{package}')
             destination = generated / namespace / PACKAGE / target_package / original.name
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_text(text)
-            out.append(destination)
+            out[client_side].append(destination)
     return out
 
 
@@ -177,14 +199,19 @@ def build(offline=False, javac='javac'):
     run([javac, '--release', '21', '-proc:none', '-cp', os.pathsep.join(map(str, [classes, *deps, *newest_jars])), '-d', classes, *shared])
 
     # 3. One adapter per release, against that release's own classes.
-    mixins = json.loads((MC / 'src/resources/terrain-diffusion-vulkan.mixins.json').read_text())['mixins']
+    mixin_config = json.loads((MC / 'src/resources/terrain-diffusion-vulkan.mixins.json').read_text())
     adapters = {}
     for version, spec in VERSIONS.items():
         jars, vanilla = server(version, offline)
-        sources = adapter_sources(version, generated)
+        sources, client_sources = adapter_sources(version, generated)
         cp = os.pathsep.join(map(str, [classes, *jars, *deps]))
         run([javac, '--release', str(spec['java']), '-proc:none', '-nowarn', '-cp', cp, '-d', classes, *sources])
-        adapters[version] = {'namespace': spec['namespace'], 'mixins': mixins}
+        # The client jar holds the common classes too; the server's bundled libraries cover its other dependencies.
+        client_cp = os.pathsep.join(map(str, [classes, client(version, offline), *jars, *deps]))
+        run([javac, '--release', str(spec['java']), '-proc:none', '-nowarn', '-cp', client_cp, '-d', classes,
+             *client_sources])
+        adapters[version] = {'namespace': spec['namespace'], 'mixins': mixin_config['mixins'],
+                             'client': mixin_config.get('client', [])}
         pack = classes / 'terrain-diffusion-mc' / 'packs' / spec['namespace']
         files = datagen.generate(vanilla, ROOT / 'src/main/resources/data', spec['data'], pack)
         (pack / 'pack.mcmeta').write_text(json.dumps(pack_meta(version, spec), indent=2) + '\n')
@@ -204,10 +231,16 @@ def build(offline=False, javac='javac'):
         if path.is_file() and path.name != 'manifest.mf':
             relative = path.relative_to(MC / 'src/resources')
             (classes / relative).parent.mkdir(parents=True, exist_ok=True)
+            if relative.parts[0] == 'assets' and relative.parent.name == 'lang' and (classes / relative).exists():
+                # Merge with the core's translations of the same language.
+                merged = {**json.loads((classes / relative).read_text()), **json.loads(path.read_text())}
+                (classes / relative).write_text(json.dumps(merged, indent=2, ensure_ascii=False) + '\n')
+                continue
             (classes / relative).write_text(template(path.read_text(), {}))
     config = json.loads((classes / 'terrain-diffusion-vulkan.mixins.json').read_text())
     config.update({'package': 'com.github.xandergos.terraindiffusionmc.mc.adapters',
-                   'plugin': 'com.github.xandergos.terraindiffusionmc.mc.bootstrap.VersionedMixins', 'mixins': []})
+                   'plugin': 'com.github.xandergos.terraindiffusionmc.mc.bootstrap.VersionedMixins', 'mixins': [],
+                   'client': []})
     (classes / 'terrain-diffusion-vulkan.mixins.json').write_text(json.dumps(config, indent=2) + '\n')
     (classes / 'terrain-diffusion-mc' / 'adapters.json').write_text(json.dumps(adapters, indent=2) + '\n')
 

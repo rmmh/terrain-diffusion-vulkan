@@ -1,0 +1,22 @@
+{
+  "terrain-diffusion-mc.settings.title": "Terrain Diffusion World Settings",
+  "terrain-diffusion-mc.settings.group.terrain": "Terrain",
+  "terrain-diffusion-mc.settings.group.climate": "Climate",
+  "terrain-diffusion-mc.settings.reset": "Reset to Defaults",
+  "terrain-diffusion-mc.settings.scale": "Scale",
+  "terrain-diffusion-mc.settings.scale.tooltip": "Blocks per 30 m pixel: larger makes everything wider and taller.",
+  "terrain-diffusion-mc.settings.continent_size": "Continent size",
+  "terrain-diffusion-mc.settings.continent_size.tooltip": "Size of continents and oceans.",
+  "terrain-diffusion-mc.settings.climate_zone_size": "Climate zone size",
+  "terrain-diffusion-mc.settings.climate_zone_size.tooltip": "Size of temperature and rainfall regions (biome regions).",
+  "terrain-diffusion-mc.settings.ocean_coverage": "Ocean coverage",
+  "terrain-diffusion-mc.settings.ocean_coverage.tooltip": "Share of the world below sea level.",
+  "terrain-diffusion-mc.settings.temperature_offset": "Temperature",
+  "terrain-diffusion-mc.settings.temperature_offset.tooltip": "Shifts the whole world's climate warmer or colder.",
+  "terrain-diffusion-mc.settings.precipitation_scale": "Rainfall",
+  "terrain-diffusion-mc.settings.precipitation_scale.tooltip": "Scales rainfall: lower gives deserts and savannas, higher gives jungles and swamps.",
+  "terrain-diffusion-mc.settings.elevation_guidance": "Elevation guidance",
+  "terrain-diffusion-mc.settings.elevation_guidance.tooltip": "How closely terrain follows the large-scale elevation plan. Lower lets the model improvise.",
+  "terrain-diffusion-mc.settings.climate_guidance": "Climate guidance",
+  "terrain-diffusion-mc.settings.climate_guidance.tooltip": "How closely climate follows the large-scale temperature and rainfall plan. Lower lets the model improvise."
+}
