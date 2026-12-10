@@ -5,8 +5,8 @@ import com.sun.jna.Memory;
 import com.sun.jna.NativeLibrary;
 import com.sun.jna.Platform;
 import com.sun.jna.Pointer;
+import com.github.xandergos.terraindiffusionmc.Logs;
 import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -26,7 +26,7 @@ import java.util.Set;
  */
 public final class VulkanDevice implements AutoCloseable {
 
-    private static final Logger LOG = LoggerFactory.getLogger(VulkanDevice.class);
+    private static final Logger LOG = Logs.get(VulkanDevice.class);
 
     // --- Constants (from vulkan_core.h) ---
     static final int VK_SUCCESS = 0;

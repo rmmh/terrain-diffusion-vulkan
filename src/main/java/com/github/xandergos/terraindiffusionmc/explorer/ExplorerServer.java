@@ -8,8 +8,8 @@ import com.github.xandergos.terraindiffusionmc.world.WorldScaleManager;
 import com.google.gson.Gson;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import com.github.xandergos.terraindiffusionmc.Logs;
 import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
@@ -39,7 +39,7 @@ import java.util.concurrent.Executors;
  */
 public final class ExplorerServer {
 
-    private static final Logger LOG = LoggerFactory.getLogger(ExplorerServer.class);
+    private static final Logger LOG = Logs.get(ExplorerServer.class);
     private static final Gson GSON = new Gson();
 
     private static final String[] CHANNEL_NAMES = {"Elev", "p5", "Temp", "T std", "Precip", "Precip CV"};

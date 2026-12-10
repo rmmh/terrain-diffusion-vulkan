@@ -4,8 +4,8 @@ import com.github.xandergos.terraindiffusionmc.explorer.ExplorerServer;
 import com.github.xandergos.terraindiffusionmc.pipeline.LocalTerrainProvider;
 import com.github.xandergos.terraindiffusionmc.pipeline.PipelineModels;
 import com.github.xandergos.terraindiffusionmc.world.WorldScaleManager;
+import com.github.xandergos.terraindiffusionmc.world.WorldSettings;
 import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import java.util.Map;
 
@@ -15,7 +15,7 @@ import java.util.Map;
  */
 public final class Lifecycle {
     public static final String MOD_ID = "terrain-diffusion-mc";
-    private static final Logger LOG = LoggerFactory.getLogger(Lifecycle.class);
+    private static final Logger LOG = Logs.get(Lifecycle.class);
     private static boolean started;
 
     /**
@@ -71,11 +71,17 @@ public final class Lifecycle {
         LocalTerrainProvider.clearCache();
     }
 
-    /** The overworld is loaded, with its seed and saved world scale. */
-    public static void overworldLoaded(long seed, int scale) {
-        WorldScaleManager.setCurrentScale(scale);
-        LocalTerrainProvider.init(seed);
+    /** The overworld is loaded, with its seed and saved generation settings. */
+    public static void overworldLoaded(long seed, WorldSettings settings) {
+        WorldScaleManager.setCurrentScale(settings.scale());
+        LocalTerrainProvider.init(seed, settings);
+        LOG.info("Terrain Diffusion world settings: {}", settings.describe());
         worldReady.countDown();
+    }
+
+    /** Older adapters: only a scale was saved. */
+    public static void overworldLoaded(long seed, int scale) {
+        overworldLoaded(seed, WorldSettings.DEFAULT.withScale(scale));
     }
 
     /** Waits (bounded) until the world's seed and scale are set; terrain queries call this first. */

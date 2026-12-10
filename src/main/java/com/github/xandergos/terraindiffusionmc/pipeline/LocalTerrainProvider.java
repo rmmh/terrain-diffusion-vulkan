@@ -1,10 +1,12 @@
 package com.github.xandergos.terraindiffusionmc.pipeline;
 
+import com.github.xandergos.terraindiffusionmc.world.WorldSettings;
+
 import com.github.xandergos.terraindiffusionmc.infinitetensor.FloatTensor;
 import com.github.xandergos.terraindiffusionmc.world.VanillaClimate;
 import com.github.xandergos.terraindiffusionmc.world.WorldScaleManager;
+import com.github.xandergos.terraindiffusionmc.Logs;
 import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -27,7 +29,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * bilinearly upsampled, giving 1 block = nativeResolution/scale.
  */
 public final class LocalTerrainProvider {
-    private static final Logger LOG = LoggerFactory.getLogger(LocalTerrainProvider.class);
+    private static final Logger LOG = Logs.get(LocalTerrainProvider.class);
 
     private static final float NATIVE_RESOLUTION = WorldPipelineModelConfig.nativeResolution();
 
@@ -96,20 +98,21 @@ public final class LocalTerrainProvider {
     }
 
     /** Seed is 64-bit world seed. Creates provider once; later worlds only update seed and clear caches (lightweight). */
-    public static synchronized void init(long seed) {
+    public static void init(long seed) {
+        init(seed, WorldSettings.DEFAULT);
+    }
+
+    /** As {@link #init(long)}, with the world's generation settings. */
+    public static synchronized void init(long seed, WorldSettings settings) {
         PipelineModels.awaitLoad();
         PipelineModels models = PipelineModels.getInstance();
         if (models == null) throw new IllegalStateException("PipelineModels failed to load");
         cacheEpoch++;
-        if (INSTANCE == null) {
-            INSTANCE = new LocalTerrainProvider(seed, models);
-            instanceSeed = seed;
-        } else if (instanceSeed != seed) {
-            INSTANCE.pipeline.setSeed(seed);
-            instanceSeed = seed;
-            CACHE.clear();
-            PENDING.clear();
-        }
+        if (INSTANCE == null) INSTANCE = new LocalTerrainProvider(seed, models);
+        INSTANCE.pipeline.setWorld(seed, settings);  // no-op if unchanged
+        instanceSeed = seed;
+        CACHE.clear();
+        PENDING.clear();
     }
 
     public static LocalTerrainProvider getInstance() {
@@ -268,7 +271,8 @@ public final class LocalTerrainProvider {
         float[] climate  = out[1];
 
         short[] biomeFlat = BiomeClassifier.classify(elevFlat, climate, i1, j1, elevPadded, H, W, NATIVE_RESOLUTION);
-        return buildHeightmapData(elevFlat, biomeFlat, vanillaClimate(elevFlat, climate, H, W), H, W);
+        float[] regional = regionalElevation(i1 + 0.5, j1 + 0.5, 1.0, H, W);
+        return buildHeightmapData(elevFlat, biomeFlat, vanillaClimate(elevFlat, regional, climate, H, W), H, W);
     }
 
     // =========================================================================
@@ -314,7 +318,8 @@ public final class LocalTerrainProvider {
         float[] elevOut = addElevationNoise(elevSmooth, elevPadded, i1, j1, H, W, pixelSizeM);
 
         short[] biomeFlat = BiomeClassifier.classify(elevSmooth, climate, i1, j1, elevPadded, H, W, pixelSizeM);
-        return buildHeightmapData(elevOut, biomeFlat, vanillaClimate(elevOut, climate, H, W), H, W);
+        float[] regional = regionalElevation((i1 + 0.5) / scale, (j1 + 0.5) / scale, 1.0 / scale, H, W);
+        return buildHeightmapData(elevOut, biomeFlat, vanillaClimate(elevOut, regional, climate, H, W), H, W);
     }
 
     // =========================================================================
@@ -401,15 +406,48 @@ public final class LocalTerrainProvider {
     }
 
     /** Vanilla biome parameters per block from elevation and the (temp, seasonality, precip, ...) climate planes. */
-    private static short[] vanillaClimate(float[] elev, float[] climate, int H, int W) {
+    /**
+     * Regional elevation (metres) at native-pixel coordinates (i0 + r * step, j0 + c * step): the highest of the four
+     * surrounding coarse-model pixels, each a regional average kilometres across. Deep everywhere only far from any
+     * continent, so a continental shore never counts as remote ocean. Runs on the inference thread.
+     */
+    private float[] regionalElevation(double i0, double j0, double step, int H, int W) {
+        int stride = 32 * WorldPipelineModelConfig.latentCompression();
+        double ciMin = i0 / stride - 0.5, cjMin = j0 / stride - 0.5;
+        double ciMax = (i0 + (H - 1) * step) / stride - 0.5, cjMax = (j0 + (W - 1) * step) / stride - 0.5;
+        int ci0 = (int) Math.floor(ciMin), cj0 = (int) Math.floor(cjMin);
+        int ci1 = (int) Math.floor(ciMax) + 2, cj1 = (int) Math.floor(cjMax) + 2;
+        int ch = ci1 - ci0, cw = cj1 - cj0, cn = ch * cw;
+        FloatTensor slice = pipeline.getCoarseSlice(ci0, cj0, ci1, cj1);
+        float[] metres = new float[cn];
+        for (int k = 0; k < cn; k++) {
+            float weight = slice.data[6 * cn + k];
+            float v = weight > 1e-6f ? slice.data[k] / weight : 0f;
+            metres[k] = Math.signum(v) * v * v;  // signed-sqrt elevation -> metres
+        }
+        float[] out = new float[H * W];
+        for (int r = 0; r < H; r++) {
+            double ci = (i0 + r * step) / stride - 0.5;
+            int a = (int) Math.floor(ci) - ci0;
+            for (int c = 0; c < W; c++) {
+                double cj = (j0 + c * step) / stride - 0.5;
+                int b = (int) Math.floor(cj) - cj0;
+                out[r * W + c] = Math.max(Math.max(metres[a * cw + b], metres[a * cw + b + 1]),
+                        Math.max(metres[(a + 1) * cw + b], metres[(a + 1) * cw + b + 1]));
+            }
+        }
+        return out;
+    }
+
+    private static short[] vanillaClimate(float[] elev, float[] regional, float[] climate, int H, int W) {
         int n = H * W;
         short[] out = new short[VanillaClimate.COUNT * n];
         float[] p = new float[VanillaClimate.COUNT];
         for (int i = 0; i < n; i++) {
             if (climate != null) {
-                VanillaClimate.compute(climate[i], climate[n + i], climate[2 * n + i], elev[i], p);
+                VanillaClimate.compute(climate[i], climate[n + i], climate[2 * n + i], elev[i], regional[i], p);
             } else {
-                VanillaClimate.compute(15f, 0f, 800f, elev[i], p);
+                VanillaClimate.compute(15f, 0f, 800f, elev[i], regional[i], p);
             }
             for (int k = 0; k < VanillaClimate.COUNT; k++) out[k * n + i] = VanillaClimate.pack(p[k]);
         }

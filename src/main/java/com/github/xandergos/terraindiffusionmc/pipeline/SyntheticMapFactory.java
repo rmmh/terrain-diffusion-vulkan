@@ -1,5 +1,7 @@
 package com.github.xandergos.terraindiffusionmc.pipeline;
 
+import com.github.xandergos.terraindiffusionmc.world.WorldSettings;
+
 import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
@@ -44,10 +46,21 @@ public final class SyntheticMapFactory {
     private static float cachedTempStdP99;
     private static boolean dataLoaded = false;
 
+    private final float temperatureOffset;
+    private final float precipitationScale;
+
     /** @param worldSeed 64-bit world seed (Python: seed & 0xFFFFFFFFFFFFFFFF). Per-channel seeds use lower 32 bits. */
     public SyntheticMapFactory(long worldSeed) {
+        this(worldSeed, WorldSettings.DEFAULT);
+    }
+
+    /** With a world's settings: feature sizes, ocean coverage, temperature offset and precipitation scale. */
+    public SyntheticMapFactory(long worldSeed, WorldSettings settings) {
         loadDataIfNeeded();
-        this.dataQuantiles = cachedDataQuantiles;
+        this.dataQuantiles = cachedDataQuantiles.clone();
+        this.dataQuantiles[0] = withOceanCoverage(cachedDataQuantiles[0], settings.oceanCoverage());
+        this.temperatureOffset = settings.temperatureOffset();
+        this.precipitationScale = settings.precipitationScale();
         this.aTempStd = cachedATempStd;
         this.bTempStd = cachedBTempStd;
         this.tempStdP1 = cachedTempStdP1;
@@ -57,7 +70,8 @@ public final class SyntheticMapFactory {
         for (int ch = 0; ch < N_CHANNELS; ch++) {
             FastNoiseLite fnl = new FastNoiseLite((int) ((worldSeed + ch + 1) & 0x7FFFFFFFL));
             fnl.SetNoiseType(FastNoiseLite.NoiseType.Perlin);
-            fnl.SetFrequency(BASE_FREQUENCY * FREQUENCY_MULT[ch]);
+            float size = ch == 0 ? settings.continentSize() : settings.climateZoneSize();
+            fnl.SetFrequency(BASE_FREQUENCY * FREQUENCY_MULT[ch] / size);
             fnl.SetFractalType(FastNoiseLite.FractalType.FBm);
             fnl.SetFractalOctaves(OCTAVES[ch]);
             fnl.SetFractalLacunarity(LACUNARITY);
@@ -175,13 +189,13 @@ public final class SyntheticMapFactory {
                 float elev = ch2d[0][idx];
                 float temp = ch2d[1][idx];
                 float tempStd = ch2d[2][idx];
-                float precip = ch2d[3][idx];
+                float precip = ch2d[3][idx] * precipitationScale;
                 float precipStd = ch2d[4][idx];
 
                 // Temp: correct for lapse rate based on elevation
                 float lapseRate = -6.5f + 0.0015f * precip;
                 lapseRate = Math.max(-9.8f, Math.min(-4.0f, lapseRate)) / 1000.0f;
-                temp = temp + lapseRate * Math.max(0.0f, elev);
+                temp = temp + temperatureOffset + lapseRate * Math.max(0.0f, elev);
                 temp = Math.max(-10.0f, Math.min(40.0f, temp));
 
                 // Temp std correction
@@ -205,6 +219,28 @@ public final class SyntheticMapFactory {
             }
         }
         return result;
+    }
+
+    /**
+     * Elevation quantile table with a different share below sea level. The table is an inverse CDF; the water part
+     * (p below the table's own ocean share f0) is stretched to cover [0, f) and the land part to [f, 1), keeping
+     * each part's distribution. f equal to the shipped default returns the table unchanged.
+     */
+    static float[] withOceanCoverage(float[] q, float f) {
+        if (Math.abs(f - WorldSettings.DEFAULT_OCEAN_COVERAGE) < 1e-6f) return q;
+        int n = q.length;
+        float[] p = new float[n];
+        for (int i = 0; i < n; i++) p[i] = (float) i / (n - 1);
+        float f0 = interp(0f, q, p);  // table's own ocean share
+        if (!(f0 > 0f && f0 < 1f)) return q;
+        float[] out = new float[n];
+        for (int i = 0; i < n; i++) {
+            float pi = p[i];
+            float src = pi < f ? pi * f0 / f : f0 + (pi - f) * (1f - f0) / (1f - f);
+            out[i] = interp(src, p, q);
+        }
+        for (int i = 1; i < n; i++) if (out[i] <= out[i - 1]) out[i] = out[i - 1] + 1e-3f;
+        return out;
     }
 
     /** Linear interpolation matching numpy's np.interp: clamp at boundaries. */

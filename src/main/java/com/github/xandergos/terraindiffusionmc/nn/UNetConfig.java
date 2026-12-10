@@ -47,7 +47,7 @@ public final class UNetConfig {
     }
 
     public static UNetConfig parse(String json) {
-        JsonObject o = JsonParser.parseString(json).getAsJsonObject();
+        JsonObject o = new JsonParser().parse(json).getAsJsonObject(); // not parseString: Minecraft 1.17.1 ships gson 2.8.0
         UNetConfig c = new UNetConfig();
         c.imageSize = o.get("image_size").getAsInt();
         c.inChannels = o.get("in_channels").getAsInt();

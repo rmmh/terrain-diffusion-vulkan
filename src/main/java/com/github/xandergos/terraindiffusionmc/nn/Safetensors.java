@@ -51,7 +51,7 @@ public final class Safetensors {
             ByteBuffer headerBuf = ByteBuffer.allocate((int) headerLen);
             readFully(ch, headerBuf, 8);
             String json = new String(headerBuf.array(), StandardCharsets.UTF_8);
-            JsonObject header = JsonParser.parseString(json).getAsJsonObject();
+            JsonObject header = new JsonParser().parse(json).getAsJsonObject(); // not parseString: Minecraft 1.17.1 ships gson 2.8.0
             Map<String, Entry> entries = new LinkedHashMap<>();
             for (Map.Entry<String, JsonElement> e : header.entrySet()) {
                 if (e.getKey().equals("__metadata__")) continue;

@@ -6,8 +6,8 @@ import com.github.xandergos.terraindiffusionmc.nn.Modulation;
 import com.github.xandergos.terraindiffusionmc.nn.Ops;
 import com.github.xandergos.terraindiffusionmc.nn.Tensor;
 import com.github.xandergos.terraindiffusionmc.nn.UNet;
+import com.github.xandergos.terraindiffusionmc.Logs;
 import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -30,7 +30,7 @@ import java.util.TreeMap;
  */
 public final class VulkanOps implements Ops, AutoCloseable {
 
-    private static final Logger LOG = LoggerFactory.getLogger(VulkanOps.class);
+    private static final Logger LOG = Logs.get(VulkanOps.class);
     private static final String SHADER_DIR = "/terrain-diffusion-mc/shaders/";
     private static final long ALIGN = 256;
 

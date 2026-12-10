@@ -5,15 +5,15 @@ import com.github.xandergos.terraindiffusionmc.nn.Ops;
 import com.github.xandergos.terraindiffusionmc.nn.UNet;
 import com.github.xandergos.terraindiffusionmc.nn.cpu.CpuOps;
 import com.github.xandergos.terraindiffusionmc.nn.vk.VulkanOps;
+import com.github.xandergos.terraindiffusionmc.Logs;
 import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /**
  * Process-wide neural network backend: Vulkan compute when available, otherwise the pure-Java CPU backend.
  * All access is serialized; in practice inference runs on the single terrain-diffusion inference thread.
  */
 public final class InferenceBackend {
-    private static final Logger LOG = LoggerFactory.getLogger(InferenceBackend.class);
+    private static final Logger LOG = Logs.get(InferenceBackend.class);
 
     private static Ops ops;
     private static String description = "not initialized";

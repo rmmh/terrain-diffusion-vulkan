@@ -20,7 +20,7 @@ public final class NnModel {
             throw new IllegalStateException("Failed to load model '" + name + "'", e);
         }
         InferenceBackend.prepare(net);
-        org.slf4j.LoggerFactory.getLogger(NnModel.class)
+        com.github.xandergos.terraindiffusionmc.Logs.get(NnModel.class)
                 .info("Model '{}' ready in {} ms", name, System.currentTimeMillis() - start);
     }
 

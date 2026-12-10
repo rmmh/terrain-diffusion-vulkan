@@ -88,6 +88,11 @@ public final class TerrainDiffusionConfig {
         return readInt("spawn_search.max_size", 128);
     }
 
+    /** Generation settings for new worlds created without the creation screen (dedicated servers): world.* keys. */
+    public static com.github.xandergos.terraindiffusionmc.world.WorldSettings newWorldSettings() {
+        return com.github.xandergos.terraindiffusionmc.world.WorldSettings.fromProperties(PROPERTIES);
+    }
+
     /** Region side length in blocks. Must be a positive power of 2 (128, 256, 512, ...). */
     public static int tileSize() {
         int configuredTileSize = readInt("tile_size", DEFAULT_TILE_SIZE);

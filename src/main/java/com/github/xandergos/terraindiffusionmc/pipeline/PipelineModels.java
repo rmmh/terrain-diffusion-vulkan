@@ -1,7 +1,7 @@
 package com.github.xandergos.terraindiffusionmc.pipeline;
 
+import com.github.xandergos.terraindiffusionmc.Logs;
 import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -13,7 +13,7 @@ import java.util.concurrent.TimeUnit;
  */
 public final class PipelineModels implements AutoCloseable {
 
-    private static final Logger LOG = LoggerFactory.getLogger(PipelineModels.class);
+    private static final Logger LOG = Logs.get(PipelineModels.class);
 
     private static volatile PipelineModels INSTANCE;
     private static volatile CountDownLatch loadDone;

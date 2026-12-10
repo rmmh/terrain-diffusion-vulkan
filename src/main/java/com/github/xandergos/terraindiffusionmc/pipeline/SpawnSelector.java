@@ -4,8 +4,8 @@ import com.github.xandergos.terraindiffusionmc.config.TerrainDiffusionConfig;
 import com.github.xandergos.terraindiffusionmc.infinitetensor.FloatTensor;
 import com.github.xandergos.terraindiffusionmc.world.HeightConverter;
 import com.github.xandergos.terraindiffusionmc.world.WorldScaleManager;
+import com.github.xandergos.terraindiffusionmc.Logs;
 import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /**
  * Finds a suitable land spawn point by querying the coarse elevation map near the world origin.
@@ -16,7 +16,7 @@ import org.slf4j.LoggerFactory;
  * surrounded by 8 above-sea-level neighbors is chosen.
  */
 public final class SpawnSelector {
-    private static final Logger LOG = LoggerFactory.getLogger(SpawnSelector.class);
+    private static final Logger LOG = Logs.get(SpawnSelector.class);
 
     /**
      * Coarse pixels to native pixels: 1 coarse unit = 32 * latentCompression native pixels.

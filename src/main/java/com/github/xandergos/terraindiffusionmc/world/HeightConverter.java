@@ -19,7 +19,9 @@ public class HeightConverter {
         float resolution = getResolutionForScale(configuredScale);
 
         if (meters >= 0) {
-            baseY = (int) (meters / resolution);
+            // Land starts one block above the water surface (sea level 63: water fills up to y 62), like vanilla
+            // shores, rather than flush with it.
+            baseY = 1 + (int) (meters / resolution);
         } else {
             baseY = (int) (-Math.sqrt(Math.abs(meters) + 10) + Math.sqrt(10.0)) - 1;
         }

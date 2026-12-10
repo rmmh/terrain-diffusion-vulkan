@@ -1,8 +1,10 @@
 package com.github.xandergos.terraindiffusionmc.pipeline;
 
+import com.github.xandergos.terraindiffusionmc.world.WorldSettings;
+
 import com.github.xandergos.terraindiffusionmc.infinitetensor.*;
+import com.github.xandergos.terraindiffusionmc.Logs;
 import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -16,7 +18,7 @@ import java.util.stream.Collectors;
  */
 public final class WorldPipeline implements AutoCloseable {
 
-    private static final Logger LOG = LoggerFactory.getLogger(WorldPipeline.class);
+    private static final Logger LOG = Logs.get(WorldPipeline.class);
 
     static final int LATENT_COMPRESSION = WorldPipelineModelConfig.latentCompression();
     static final float SIGMA_DATA = EDMScheduler.SIGMA_DATA;
@@ -39,15 +41,28 @@ public final class WorldPipeline implements AutoCloseable {
     static final float RESIDUAL_MEAN = WorldPipelineModelConfig.residualMean();
     static final float RESIDUAL_STD  = WorldPipelineModelConfig.residualStd();
 
-    static final float[] COND_SNR  = WorldPipelineModelConfig.conditioningSnr();
     static final int COARSE_POOLING = WorldPipelineModelConfig.coarsePooling();
-    static final float[] COND_VALS;  // log(COND_SNR / 8)
     static {
         if (COARSE_POOLING != 1) {
             throw new IllegalStateException("coarse_pooling=" + COARSE_POOLING + " is not supported in the Java pipeline yet");
         }
-        COND_VALS = new float[COND_SNR.length];
-        for (int i = 0; i < COND_SNR.length; i++) COND_VALS[i] = (float) Math.log(COND_SNR[i] / 8.0);
+    }
+
+    /** Conditioning SNR per channel (model config times the world's guidance) and log(snr / 8), its embedding. */
+    private volatile float[] condSnr;
+    private volatile float[] condVals;
+    private volatile WorldSettings settings = WorldSettings.DEFAULT;
+
+    private void applySettings(WorldSettings s) {
+        float[] base = WorldPipelineModelConfig.conditioningSnr();
+        float[] snr = new float[base.length], vals = new float[base.length];
+        for (int i = 0; i < base.length; i++) {
+            snr[i] = base[i] * (i == 0 ? s.elevationGuidance() : s.climateGuidance());
+            vals[i] = (float) Math.log(snr[i] / 8.0);
+        }
+        this.settings = s;
+        this.condSnr = snr;
+        this.condVals = vals;
     }
 
     // mp_concat scales for 6 tensors of sizes [16, 16, 4, 16, 5, 1] → 58 total
@@ -85,7 +100,8 @@ public final class WorldPipeline implements AutoCloseable {
         this.baseModel = models.getBaseModel();
         this.decoderModel = models.getDecoderModel();
         this.ownModels = false;
-        this.syntheticMapFactory = new SyntheticMapFactory(this.seed);
+        applySettings(WorldSettings.DEFAULT);
+        this.syntheticMapFactory = new SyntheticMapFactory(this.seed, settings);
         this.tileStore = new MemoryTileStore();
         this.coarse = buildCoarseStage();
         this.latents = buildLatentStage();
@@ -100,7 +116,8 @@ public final class WorldPipeline implements AutoCloseable {
         this.baseModel = new NnModel("base");
         this.decoderModel = new NnModel("decoder");
         this.ownModels = true;
-        this.syntheticMapFactory = new SyntheticMapFactory(this.seed);
+        applySettings(WorldSettings.DEFAULT);
+        this.syntheticMapFactory = new SyntheticMapFactory(this.seed, settings);
         this.tileStore = new MemoryTileStore();
         this.coarse = buildCoarseStage();
         this.latents = buildLatentStage();
@@ -109,11 +126,22 @@ public final class WorldPipeline implements AutoCloseable {
 
     /** Lightweight seed change (Python change_seed): update seed and synthetic map, clear tile caches. Models stay loaded. */
     public void setSeed(long newSeed) {
+        setWorld(newSeed, settings);
+    }
+
+    /** Change seed and generation settings; clears tile caches if either changed. Models stay loaded. */
+    public void setWorld(long newSeed, WorldSettings newSettings) {
         long s = newSeed & 0xFFFFFFFFFFFFFFFFL;
-        if (s == this.seed) return;
+        WorldSettings generation = newSettings.withScale(WorldSettings.DEFAULT.scale());
+        if (s == this.seed && generation.equals(settings)) return;
         this.seed = s;
-        this.syntheticMapFactory = new SyntheticMapFactory(s);
+        applySettings(generation);
+        this.syntheticMapFactory = new SyntheticMapFactory(s, generation);
         tileStore.clearAllCaches();
+    }
+
+    public WorldSettings settings() {
+        return settings;
     }
 
     // =========================================================================
@@ -161,8 +189,8 @@ public final class WorldPipeline implements AutoCloseable {
         // cond_img_mixed = cos(t_cond) * normalized + sin(t_cond) * noise
         float[] condMixed = new float[5 * S * S];
         for (int ch = 0; ch < 5; ch++) {
-            float cosT = (float) Math.cos(Math.atan(COND_SNR[ch]));
-            float sinT = (float) Math.sin(Math.atan(COND_SNR[ch]));
+            float cosT = (float) Math.cos(Math.atan(condSnr[ch]));
+            float sinT = (float) Math.sin(Math.atan(condSnr[ch]));
             for (int px = 0; px < S * S; px++) {
                 condMixed[ch * S * S + px] = cosT * condImg[ch * S * S + px]
                         + sinT * condNoise[ch * S * S + px];
@@ -177,7 +205,7 @@ public final class WorldPipeline implements AutoCloseable {
         // 20-step DPM-Solver++
         float[][] condInputs = new float[5][1];
         long[][] condShapes  = new long[5][1];
-        for (int ci = 0; ci < 5; ci++) { condInputs[ci] = new float[]{COND_VALS[ci]}; condShapes[ci] = new long[]{1}; }
+        for (int ci = 0; ci < 5; ci++) { condInputs[ci] = new float[]{condVals[ci]}; condShapes[ci] = new long[]{1}; }
 
         LOG.debug("Coarse model called for chunk ({}, {}) tile pixels [{}, {}]-[{}, {}] (20 steps)", i, j, i1, j1, i1 + S, j1 + S);
         for (int step = 0; step < 20; step++) {
