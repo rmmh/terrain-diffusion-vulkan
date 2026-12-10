@@ -12,6 +12,8 @@ vanilla file, so it follows each release's data format:
   river-valley band. The world is taller than vanilla's, so vanilla's top-of-world fade moves up to the new ceiling.
 - dimension types: vanilla's overworld type with the taller height for each world scale.
 - world preset: vanilla's normal preset with the overworld's noise settings and dimension type swapped.
+- v1_17 (generate_v1_17): 1.17 has no noise router, so only dimension types and a biome table derived from
+  1.18.2's vanilla data (see the function).
 
 Usage: datagen.py <vanilla data dir (containing data/minecraft)> <template data dir> <format> <out dir>
 """
@@ -197,6 +199,70 @@ def generate(vanilla_root, template_root, fmt, out):
         target = out / path
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(json.dumps(value, indent=2) + '\n')
+    return sorted(files)
+
+
+# 1.17 has no data-driven noise router or overworld multi-noise biome source, and its data generator reports no
+# worldgen. Its adapter (mc/src/versions/1.17.1) chooses biomes the 1.18 way from 1.18.2's overworld parameter
+# table, so v1_17 data is derived from 1.18.2's vanilla data: 1.18 biomes renamed to their 1.17 counterparts (or the
+# nearest 1.17 biome where 1.18 added one).
+RENAME_1_17 = {
+    'snowy_plains': 'snowy_tundra', 'windswept_hills': 'mountains', 'windswept_forest': 'wooded_mountains',
+    'windswept_gravelly_hills': 'gravelly_mountains', 'windswept_savanna': 'shattered_savanna',
+    'old_growth_pine_taiga': 'giant_tree_taiga', 'old_growth_spruce_taiga': 'giant_spruce_taiga',
+    'old_growth_birch_forest': 'tall_birch_forest', 'sparse_jungle': 'jungle_edge', 'stony_shore': 'stone_shore',
+    'wooded_badlands': 'wooded_badlands_plateau', 'meadow': 'plains', 'grove': 'snowy_taiga',
+    'snowy_slopes': 'snowy_mountains', 'frozen_peaks': 'snowy_mountains', 'jagged_peaks': 'snowy_mountains',
+    'stony_peaks': 'mountains',
+}
+# Vanilla 1.18 noises the 1.17 biome source samples (as shifted_noise, xz_scale 0.25, shifted by `offset`).
+NOISES_1_17 = ('temperature', 'vegetation', 'erosion', 'ridge', 'offset')
+
+
+def generate_v1_17(vanilla_1_18_root, biomes_1_17, out):
+    """1.17.1 data from 1.18.2's vanilla data: dimension types (1.17's infiniburn is a plain id, not a tag) and
+    terrain_diffusion/biome_parameters.json, read by the 1.17.1 biome source: 1.18.2's overworld surface entries
+    (depth range containing 0; 1.17 has no overworld cave biomes) with 1.17 biome names, the vanilla noises and
+    VANILLA_NOISE_SHARE. `biomes_1_17` is the set of 1.17 biome names (without namespace), to validate the renames."""
+    vanilla = Vanilla(vanilla_1_18_root)
+    out = Path(out)
+    files = {}
+
+    def interval(v):
+        return v if isinstance(v, list) else [v, v]
+
+    rows = []
+    source = vanilla.load('dimension', 'overworld')['generator']['biome_source']
+    for entry in source['biomes']:
+        p = entry['parameters']
+        depth = interval(p['depth'])
+        if not depth[0] <= 0 <= depth[1]:
+            continue
+        name = entry['biome'].split(':', 1)[1]
+        name = RENAME_1_17.get(name, name)
+        if name not in biomes_1_17:
+            raise SystemExit(f'v1_17: no 1.17 biome for {entry["biome"]} (renamed {name})')
+        rows.append([name, *interval(p['temperature']), *interval(p['humidity']), *interval(p['continentalness']),
+                     *interval(p['erosion']), *interval(p['weirdness']), p['offset']])
+    files[f'data/{NS}/terrain_diffusion/biome_parameters.json'] = {
+        'biomes': rows,
+        'noises': {n: vanilla.load('worldgen/noise', n) for n in NOISES_1_17},
+        'vanilla_noise_share': VANILLA_NOISE_SHARE,
+    }
+
+    overworld_type = vanilla.load('dimension_type', 'overworld')
+    overworld_type['infiniburn'] = overworld_type['infiniburn'].lstrip('#')
+    for scale, height in SCALE_HEIGHTS.items():
+        dim = dict(overworld_type, min_y=MIN_Y, height=height, logical_height=height)
+        files[f'data/{NS}/dimension_type/terrain_diffusion_scale_{scale}.json'] = dim
+        if scale == DEFAULT_SCALE:
+            files[f'data/{NS}/dimension_type/terrain_diffusion.json'] = dim
+
+    for path, value in files.items():
+        target = out / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        compact = path.endswith('biome_parameters.json')
+        target.write_text((json.dumps(value, separators=(',', ':')) if compact else json.dumps(value, indent=2)) + '\n')
     return sorted(files)
 
 

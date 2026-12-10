@@ -1,45 +1,52 @@
 package com.github.xandergos.terraindiffusionmc.mc.minecraft;
 
 import com.github.xandergos.terraindiffusionmc.world.WorldScaleManager;
-import com.github.xandergos.terraindiffusionmc.world.WorldScaleSelectionState;
+import com.github.xandergos.terraindiffusionmc.world.WorldSettings;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.saveddata.SavedData;
 
-/** The world scale, saved with the world (1.18.2-1.20.1: computeIfAbsent(load, create, name)). */
+/**
+ * The world's Terrain Diffusion settings, saved with the world (1.18.2-1.20.1: computeIfAbsent(load, create, name)).
+ * "settings" holds {@link WorldSettings} as JSON; "scale" is kept alongside for worlds that saved only a scale.
+ */
 public final class WorldScaleData extends SavedData {
   private static final String NAME = "terrain_diffusion_world_settings";
 
-  private int scale;
+  private WorldSettings settings;
   private boolean explicit;
 
-  private WorldScaleData(int scale, boolean explicit) {
-    this.scale = WorldScaleManager.clampScale(scale);
+  private WorldScaleData(int scale, boolean explicit, String json) {
+    this.settings = WorldSettings.fromJson(json).withScale(scale);
     this.explicit = explicit;
   }
 
   private static WorldScaleData load(CompoundTag tag) {
     return new WorldScaleData(tag.contains("scale") ? tag.getInt("scale") : WorldScaleManager.DEFAULT_SCALE,
-        tag.getBoolean("explicit_scale"));
+        tag.getBoolean("explicit_scale"), tag.getString("settings"));
   }
 
   @Override
   public CompoundTag save(CompoundTag tag) {
-    tag.putInt("scale", scale);
+    tag.putInt("scale", settings.scale());
     tag.putBoolean("explicit_scale", explicit);
+    if (explicit) tag.putString("settings", settings.toJson());
     return tag;
   }
 
-  /** This world's scale; a new world takes the scale chosen at creation, or the default. */
-  public static int scaleFor(ServerLevel overworld) {
+  /** This world's settings; a new world takes those chosen at creation, or the config defaults. */
+  public static WorldSettings settingsFor(ServerLevel overworld) {
     WorldScaleData data = overworld.getDataStorage().computeIfAbsent(WorldScaleData::load,
-        () -> new WorldScaleData(WorldScaleManager.DEFAULT_SCALE, false), NAME);
+        () -> new WorldScaleData(WorldScaleManager.DEFAULT_SCALE, false, ""), NAME);
     if (!data.explicit) {
-      Integer pending = WorldScaleSelectionState.consumePendingScale();
-      data.scale = WorldScaleManager.clampScale(pending != null ? pending : WorldScaleManager.DEFAULT_SCALE);
+      data.settings = WorldSettings.consumeForNewWorld();
       data.explicit = true;
       data.setDirty();
     }
-    return data.scale;
+    return data.settings;
+  }
+
+  public static int scaleFor(ServerLevel overworld) {
+    return settingsFor(overworld).scale();
   }
 }

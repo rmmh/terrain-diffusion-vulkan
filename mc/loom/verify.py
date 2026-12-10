@@ -2,15 +2,19 @@
 """Run the per-release Loom jars (obfuscated 1.18.2 to 1.21.11) on disposable dedicated servers, one at a time.
 
 Same checks as mc/verify.py, each run under a minute of wall time: this release's adapter selected, an inference
-backend up, a land spawn found, a 64-chunk forceload completed, no ERROR lines. Loaders are installed once, outside
+backend up, a land spawn found, a 64-chunk forceload completed, no ERROR lines, and the non-default world settings
+from the test config logged at load and saved with the world. Loaders are installed once, outside
 the timed run. Jars come from `./gradlew mcJars` (build/libs/terrain-diffusion-vulkan-<version>+<release>-<loader>.jar).
 
-  python3 mc/loom/verify.py --accept-eula [--targets 1.21.11-fabric 1.20.1-forge] [--build]
+  python3 mc/loom/verify.py --accept-eula [--targets 1.21.11-fabric 1.20.1-forge] [--build] [--merged-fabric]
+
+--merged-fabric runs every Fabric target on the one merged Fabric jar (`./gradlew mcFabricJar`, mc/loom/merge.py).
 
 Loader installers and launchers run as code, so each must match its SHA-256 in mc/loom/loaders.lock.json
 (--update-lock records new ones). Logs: build/mc/reports/loom-<release>-<loader>.log.
 """
 import argparse
+import gzip
 import hashlib
 import json
 import os
@@ -35,6 +39,9 @@ LIMIT_SECONDS = 55
 MARKED = r'Marked (\d+|\[-?\d+, -?\d+\]) chunks'
 JAVA = {17: '/usr/lib/jvm/java-17-openjdk/bin/java', 21: '/usr/lib/jvm/java-21-openjdk/bin/java'}
 FABRIC_INSTALLER = '1.1.2'
+# New-world settings for the test servers (config world.* keys): non-default, so loading and saving them is checked.
+WORLD_SETTINGS = {'continent_size': '1.5', 'temperature_offset': '2.5'}
+SETTINGS_LOGGED = r'Terrain Diffusion world settings: .*continent_size=\S1\.50.*temperature_offset=\+2\.5'
 
 
 def release_key(release):
@@ -86,7 +93,8 @@ def prepare(release, loader, java, args):
         'pause-when-empty-seconds=0\nsync-chunk-writes=false\nenable-query=false\nenable-rcon=false\n')
     (root / 'config').mkdir(exist_ok=True)
     (root / 'config' / 'terrain-diffusion-vulkan.properties').write_text(
-        f'inference.device={args.device}\nvalidate_model=false\n')
+        f'inference.device={args.device}\nvalidate_model=false\n'
+        + ''.join(f'world.{k}={v}\n' for k, v in WORLD_SETTINGS.items()))
     models = root / 'terrain-diffusion-vulkan-models'
     if models.is_symlink() or models.exists():
         models.unlink() if models.is_symlink() else shutil.rmtree(models)
@@ -125,13 +133,29 @@ def prepare(release, loader, java, args):
     return root, ['-Djline.terminal=none', '@' + str(arguments.relative_to(root))]
 
 
+def merged_fabric_jar(release):
+    """The newest-built merged Fabric jar (`+<first>-<last>-fabric`) whose release range covers this release."""
+    libs = ROOT / 'build' / 'libs'
+    pattern = re.compile(re.escape(f'terrain-diffusion-vulkan-{VERSION}+') + r'(\d[\d.]*)-(\d[\d.]*)-fabric\.jar$')
+    candidates = []
+    for jar in libs.glob(f'terrain-diffusion-vulkan-{VERSION}+*-fabric.jar'):
+        m = pattern.match(jar.name)
+        if m and release_key(m[1]) <= release_key(release) <= release_key(m[2]):
+            candidates.append(jar)
+    if not candidates:
+        return libs / f'terrain-diffusion-vulkan-{VERSION}+<first>-<last>-fabric.jar'
+    return max(candidates, key=lambda j: j.stat().st_mtime)
+
+
 def verify(target, args, reports):
     release, loader = target.rsplit('-', 1)
     spec = TARGETS[release]
     java = args.java or JAVA[spec['java']]
     jar = ROOT / 'build' / 'libs' / f'terrain-diffusion-vulkan-{VERSION}+{release}-{loader}.jar'
+    if loader == 'fabric' and args.merged_fabric:
+        jar = merged_fabric_jar(release)
     if not jar.exists():
-        raise RuntimeError(f'{jar} is missing; run ./gradlew mcJars (or pass --build)')
+        raise RuntimeError(f'{jar} is missing; run ./gradlew mcJars mcFabricJar (or pass --build)')
     root, launch = prepare(release, loader, java, args)
     for stale in (root / 'mods').glob('terrain-diffusion-*.jar'):
         stale.unlink()
@@ -176,12 +200,16 @@ def verify(target, args, reports):
             process.wait()
     seconds = round(time.monotonic() - started, 1)
     output = log_path.read_text(errors='replace')
-    namespace = 'mc' + release.replace('.', '_')
+    saved = root / 'world' / 'data' / 'terrain_diffusion_world_settings.dat'
+    saved_text = gzip.decompress(saved.read_bytes()).decode('utf-8', 'replace') if saved.exists() else ''
+    namespace = 'mc' + release.replace('.', '_') + {'fabric': '', 'forge': '_srg', 'neoforge': '_mojmap'}[loader]
     checks = {
         'adapter': f'TERRAIN_DIFFUSION_ADAPTER minecraft={release} namespace={namespace}' in output,
         'backend': 'Terrain diffusion inference backend:' in output,
         'spawn': 'found land spawn' in output,
         'chunks': bool(re.search(MARKED, output)),
+        'settings_logged': bool(re.search(SETTINGS_LOGGED, output)),
+        'settings_saved': '"continent_size":1.5' in saved_text and '"temperature_offset":2.5' in saved_text,
         'no_errors': not re.search(r'/ERROR\]|\[ERROR\]|Exception in server tick loop|Mixin apply.*failed', output),
         'time': seconds <= LIMIT_SECONDS + 5,
     }
@@ -189,7 +217,7 @@ def verify(target, args, reports):
         failed = [k for k, v in checks.items() if not v]
         raise RuntimeError(f'{target}: failed {failed} after {seconds}s; inspect {log_path}')
     backend = re.search(r'Terrain diffusion inference backend: ([^\r\n]+)', output)
-    return {'target': target, 'loader_version': spec['loaders'][loader], 'java': java,
+    return {'target': target, 'jar': jar.name, 'loader_version': spec['loaders'][loader], 'java': java,
             'backend': backend[1] if backend else None, 'seconds': seconds, **timings,
             'log': str(log_path.relative_to(ROOT))}
 
@@ -203,10 +231,17 @@ def main():
     parser.add_argument('--models', default=str(MC / '.cache' / 'models'))
     parser.add_argument('--device', default='auto', help='inference.device for the test servers')
     parser.add_argument('--targets', nargs='+', choices=all_targets(), default=all_targets())
+    parser.add_argument('--merged-fabric', action='store_true',
+                        help='run the Fabric targets on the merged Fabric jar (./gradlew mcFabricJar)')
     args = parser.parse_args()
     if args.build:
         env = dict(os.environ, JAVA_HOME=os.environ.get('TD_GRADLE_JAVA_HOME', '/usr/lib/jvm/java-21-openjdk'))
-        subprocess.run([ROOT / 'gradlew', '--console=plain', f'-Pmc={",".join(args.targets)}', 'mcJars'],
+        if args.merged_fabric:  # the merged jar needs every Fabric target
+            selected = sorted(set(args.targets) | {t for t in all_targets() if t.endswith('-fabric')})
+            tasks = ['mcJars', 'mcFabricJar']
+        else:
+            selected, tasks = args.targets, ['mcJars']
+        subprocess.run([ROOT / 'gradlew', '--console=plain', f'-Pmc={",".join(selected)}', *tasks],
                        cwd=ROOT, env=env, check=True)
     reports = ROOT / 'build' / 'mc' / 'reports'
     reports.mkdir(parents=True, exist_ok=True)

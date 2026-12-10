@@ -1,10 +1,12 @@
 {
+  "fabric-server-1.17.1-0.18.1-1.1.2.jar": "fd9f84fc3524e31168e905e80c7ca211879089994e035d4420a1ad429e00bac3",
   "fabric-server-1.18.2-0.18.1-1.1.2.jar": "cc548155f4e1b32cdbbda125a8b3f0b3a6279ecb2f7846f4ab73556765cab377",
   "fabric-server-1.19.4-0.18.1-1.1.2.jar": "03bfe4fb696b1ee23c784ae3490223051214a5881f9b4426cf01d581e6c87cd2",
   "fabric-server-1.20.1-0.18.1-1.1.2.jar": "78c36da0587c22eda857dc9362106e03a1c2d2d59b02fb9fa18b08274b75318a",
   "fabric-server-1.20.6-0.18.1-1.1.2.jar": "7f01fe8499754e692d791d15012f84863ce415622067e969a7227fa2a5db1866",
   "fabric-server-1.21.1-0.18.1-1.1.2.jar": "f10ab57e01ad77196e553e294cef8aba36043ea76fa0f037bdd7410b8d7e9423",
   "fabric-server-1.21.11-0.18.1-1.1.2.jar": "0a15c1b8563fbfbc791c2ab2ba3e865956d503baf2abe3b848c58075fddca89b",
+  "forge-1.17.1-37.1.1-installer.jar": "31f2319b1b9ca491aaccc020887240f8524a4ff2a8e0f8b795e17e889cbc043b",
   "forge-1.20.1-47.4.29-installer.jar": "a60f4e219abc6ae5ab5c9c0458741fbb8aba15deaf444810ff61bf3e94e907f4",
   "neoforge-21.1.268-installer.jar": "6e9da1f350ab34b303ebdec2d446389bd176632d84b61f7ba52eb5a80086c8ff"
 }

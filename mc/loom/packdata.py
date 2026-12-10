@@ -3,6 +3,7 @@
 
 Gets the release's vanilla data (from its server jar, or from the vanilla data generator for releases whose jar has
 no worldgen JSON), derives our data from it with mc/datagen.py and writes it with pack.mcmeta and index.txt.
+1.17.1 (data format v1_17) has no worldgen data at all; its data comes from 1.18.2's (datagen.generate_v1_17).
 
   packdata.py <release> <java executable> <out dir (the pack root)>
 """
@@ -101,6 +102,19 @@ def synthesize_world_preset(vanilla):
         f'minecraft:{p.stem}': json.loads(p.read_text()) for p in sorted(dimensions.glob('*.json'))}}, indent=2))
 
 
+def biome_names(release, java):
+    """Biome names of a pre-1.18 release (its data generator reports only biomes; its server jar is not a bundler)."""
+    reports = CACHE / release / 'generated' / 'reports' / 'biomes'
+    if not reports.is_dir():
+        archive, _ = server_jar(release)
+        generated = CACHE / release / 'generated'
+        shutil.rmtree(generated, ignore_errors=True)
+        subprocess.run([java, '-cp', str(archive.resolve()), 'net.minecraft.data.Main', '--reports', '--output',
+                        str(generated.resolve())], cwd=CACHE / release, check=True,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+    return {p.stem for p in reports.glob('*.json')}
+
+
 def pack_format(game):
     with zipfile.ZipFile(game) as jar:
         version = json.loads(jar.read('version.json'))
@@ -114,9 +128,12 @@ def main(release, java, out):
     spec = TARGETS[release]
     out = Path(out)
     shutil.rmtree(out, ignore_errors=True)
-    vanilla = vanilla_data(release, java)
-    synthesize_world_preset(vanilla)
-    files = datagen.generate(vanilla, ROOT / 'src/main/resources/data', spec['data'], out)
+    if spec['data'] == 'v1_17':
+        files = datagen.generate_v1_17(vanilla_data('1.18.2', java), biome_names(release, java), out)
+    else:
+        vanilla = vanilla_data(release, java)
+        synthesize_world_preset(vanilla)
+        files = datagen.generate(vanilla, ROOT / 'src/main/resources/data', spec['data'], out)
     major, minor = pack_format(server_jar(release)[1])
     if minor is not None:
         meta = {'description': 'Terrain Diffusion worldgen', 'min_format': [major, minor], 'max_format': [major, minor]}

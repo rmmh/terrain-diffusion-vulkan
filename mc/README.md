@@ -12,14 +12,35 @@ is a thin adapter, written once in **Mojang names** and specialized per release.
 | --- | --- |
 | `mc/src/java/.../mc/minecraft/` | Adapter classes: event forwarding (`TerrainDiffusion`), biome source, density function, saved world scale, built-in data pack (`ModPack`). Written against the **newest** release (26.4). |
 | `mc/src/java/.../mc/mixin/` | Vanilla mixins only (no Fabric API): bootstrap, registry bootstraps, server lifecycle and spawn, commands, data pack source, biome precipitation. |
+| `mc/src/java/.../mc/client/`, `mc/src/java/.../mc/mixin/client/` | Client only: the world settings screen (`WorldSettingsScreen`) and its mixins (Customize button via `WorldCreationUiState.getPresetEditor`, pending settings cleared per Create World screen, built-in pack for the screen's own pack repository, translations from the jar), plus the test-only `UiTest` driver. Compiled against the release's client jar; listed under `client` in the mixin config, which `VersionedMixins` applies only on the client. |
 | `mc/src/java/.../mc/bootstrap/` | `VersionedMixins`: Mixin config plugin that reads the running release from `version.json` and enables only that release's adapter. |
 | `mc/src/java/.../mc/loader/` | Forge / NeoForge `@Mod` classes (Fabric/Quilt need no entry point). |
 | `mc/src/versions/<overlay>/` | Per-release replacements for any file above, same relative path. A release lists its overlays in `versions.json`; later overlays win. |
 | `mc/src/resources/` | Loader metadata templates (`fabric.mod.json`, `quilt.mod.json`, `META-INF/mods.toml`, `META-INF/neoforge.mods.toml`), the mixin config, the jar manifest. |
 | `mc/datagen.py` | Derives every worldgen data file for a release from that release's vanilla data (see its docstring). Formats: `v1_18` (1.18.2 to 26.2 noise settings) and `v26_3` (26.3+). |
 | `mc/build.py` | Universal jar for unobfuscated releases (26.x): compiles the core, then each release's adapter against its official server jar into its own package (`...mc.<namespace>.minecraft`, `...mc.adapters.<namespace>`), plus each release's data pack. |
+| `mc/uitest.py` | Launcher-free client run (Fabric or NeoForge) on a private Xvfb display: Create World, Terrain Diffusion, Customize, non-default settings, create the world; checks the integrated server's settings log line and saves screenshots. |
 | `mc/verify.py` | Disposable dedicated servers per (release, loader), each under a minute: adapter selected, backend up, land spawn found, chunks generate. |
 | `mc/versions.json` | Releases: namespace, Java version, server jar checksum, tested loader versions, data pack format, data format, overlays. |
+
+## World settings screen (client)
+
+On the Create World screen, "Customize" works for the Terrain Diffusion world type: it opens a scrolling list with one
+slider (with tooltip) per `WorldSettings.Field`, plus Reset to Defaults, Done and Cancel. Done hands the settings to the
+integrated server (`WorldSettings.setPending`, consumed by `WorldScaleData` when the world first loads) and switches the
+overworld to the `terrain_diffusion_scale_<scale>` dimension type (world height). Opening a new Create World screen drops
+an earlier, abandoned choice. Strings are in `mc/src/resources/assets/terrain-diffusion-mc/lang/en_us.json` (merged
+into the core's by `build.py`). Creating the world shows vanilla's "experimental settings" warning, as for any data-pack
+world preset.
+
+```sh
+python3 mc/uitest.py --skip-build [--versions 26.1 26.4] [--loaders fabric neoforge] [--display :77]
+```
+
+`uitest.py` downloads the client jar, libraries and assets (no sounds) into `mc/.cache`, starts `Xvfb` on `--display`
+if nothing is there yet, runs the client with `-Dterraindiffusion.uitest=1` and copies the screenshots to
+`/tmp/terrain-diffusion-mc/ui-shots/`. Log: `build/mc/reports/client-<release>-<loader>.log`. Passing (26.4 renders
+through Vulkan on the Xvfb display): Fabric on every 26.x release (26 to 32 s each) and NeoForge 26.4 (32 s).
 
 ## Worldgen integration
 
@@ -53,7 +74,7 @@ model files) into each server instead of downloading them. Logs: `build/mc/repor
 | 26.3 | 0.20.1: 17.7 s | 0.31.0-beta.4: 20.8 s | 26.3-66.1.0: 16.5 s | 26.3.0.99: 17.9 s |
 | 26.4 | 0.20.1: 19.0 s | no 26.4 build in Quilt meta | 26.4-67.0.0: 14.1 s | 26.4.0.9-beta: 19.4 s |
 
-Overlays (`versions.json`): `26.3` (26.1 to 26.3: commands built in the `Commands` constructor, `bootstrap(Registry)`
+Overlays (`versions.json`): `26.1` (26.1 to 26.1.2: the client screen is still on `Minecraft.screen`/`setScreen`, not `Minecraft.gui`), `26.3` (26.1 to 26.3: commands built in the `Commands` constructor, `bootstrap(Registry)`
 returning a codec, `BiomeResolver`), then `legacy` (26.1 and 26.2: density functions in `levelgen` with
 `compute`/`minValue`/`maxValue`/`KeyDispatchDataCodec`, `getNoiseBiome(x, y, z, sampler)`, `AbstractPackResources`).
 The legacy density function is a `SimpleFunction`, so 26.1's `mapAll` and 26.2's `mapChildren` both come from defaults.
@@ -67,15 +88,16 @@ rewrites mixin annotations while remapping).
 
 | Path | What |
 | --- | --- |
-| `mc/loom/targets.json` | Releases and loaders: Java version, data format, overlay chain (`mc/src/versions/<overlay>/`, later wins), `replace` source rewrites (`Identifier` was `ResourceLocation` before 1.21.11; `new ResourceLocation(...)` before 1.21), `client` (world-scale screen sources under `src/client/<variant>/`, Fabric only). |
-| `mc/loom/target.gradle` | Applied to each subproject `:mc-<release>-<loader>` (directory `mc/loom/<release>-<loader>/`, whose `gradle.properties` sets `loom.platform`). `generateAdapter` writes the effective sources like `build.py`'s `adapter_sources()` (same package moves, `remap = false` dropped so Loom remaps, an empty overlay file removes a class, overlays may add classes, mixin list = the `@Mixin` classes found) plus the loader metadata from `mc/src/resources`; the core is `src/main/java` minus `CORE_EXCLUDES`. `VersionedMixins` still selects and logs the adapter. |
+| `mc/loom/targets.json` | Releases and loaders: Java version, data format, overlay chain (`mc/src/versions/<overlay>/`, later wins), `replace` source rewrites (`Identifier` was `ResourceLocation` before 1.21.11; `new ResourceLocation(...)` before 1.21), `forge_pack_format` (root `pack.mcmeta` Forge needs to read the jar as a resource pack). |
+| `mc/loom/target.gradle` | Applied to each subproject `:mc-<release>-<loader>` (directory `mc/loom/<release>-<loader>/`, whose `gradle.properties` sets `loom.platform`). `generateAdapter` writes the effective sources like `build.py`'s `adapter_sources()` (same package moves, `remap = false` dropped so Loom remaps, an empty overlay file removes a class, overlays may add classes, mixin list = the `@Mixin` classes found; `client/` and `mixin/client/` too, whose mixins go in adapters.json's `client` list) plus the loader metadata and merged translations from `mc/src/resources`; the core is `src/main/java` minus `CORE_EXCLUDES`. `VersionedMixins` still selects and logs the adapter. Adapters are keyed by (release, runtime mapping): namespace `mc1_20_1` on Fabric (intermediary), `mc1_20_1_srg` on Forge, `mc1_21_1_mojmap` on NeoForge, so per-target jars never collide. `-PuiTestRunDir=/abs/dir` makes `runClient` run the UI test driver there. |
 | `mc/loom/packdata.py` | `generatePack`: the release's vanilla data (from its server jar, or `java -DbundlerMainClass=net.minecraft.data.Main -jar server.jar --server --reports` where the jar has no worldgen JSON, i.e. 1.18.2), then `datagen.generate()`, `pack.mcmeta` (format from the jar's `version.json`), `index.txt`. Before 1.19 it synthesizes vanilla's `world_preset/normal.json` from the reported dimensions so datagen runs; 1.18.2 ignores presets and builds the world in `WorldTypeMixin` from `level-type`. |
-| `mc/loom/verify.py` | Like `mc/verify.py` for these jars, one server at a time, each under 60 s: adapter selected, backend logged, land spawn found, forceload completed, no ERROR lines. Loaders are installed once outside the timed run (`mc/run/<release>/<loader>`), installers pinned in `mc/loom/loaders.lock.json`. |
+| `mc/loom/verify.py` | Like `mc/verify.py` for these jars, one server at a time, each under 60 s: adapter selected, backend logged, land spawn found, forceload completed, no ERROR lines, and the test config's non-default `world.*` settings logged at load and saved with the world. `--merged-fabric` runs the Fabric targets on the merged jar. Loaders are installed once outside the timed run (`mc/run/<release>/<loader>`), installers pinned in `mc/loom/loaders.lock.json`. |
+| `mc/loom/merge.py` | `./gradlew mcFabricJar`: combines the per-release Fabric jars (all intermediary) into `build/libs/terrain-diffusion-vulkan-<version>+<first>-<last>-fabric.jar`: adapter packages and packs as they are (one namespace per input), `adapters.json` merged, the core and shared resources once from the lowest-Java input (the others must match byte for byte), mixin configs identical but for the lowest `compatibilityLevel`/`minVersion`, `fabric.mod.json` depending on the exact release list. |
 | `mc/src/versions/1.21.11` ... `1.18.2` | Overlays by API era: `1.21.11` (pre-26 density/pack/registry/commands API), `1.21.1` (`createLevels(listener)`, `setSpawn(pos, angle)`, `SavedData.Factory`, `getPrecipitationAt(pos)`), `1.20.1` (codec registries, pre-1.20.5 packs, `computeIfAbsent(load, create, name)`), `1.19.4` (`sendSuccess(Component)`), `1.18.2` (`Codec` density codec, `TextComponent`, InputStream packs via `ServerPacksSource.loadPacks`, constructor commands, level-type world creation, height-adjusted temperature). |
 
 ```sh
-JAVA_HOME=/usr/lib/jvm/java-21-openjdk ./gradlew mcJars                 # every target; -Pmc=1.20.1-forge,1.21.1-neoforge for some
-python3 mc/loom/verify.py --accept-eula [--build] [--targets 1.21.11-fabric 1.20.1-forge]
+JAVA_HOME=/usr/lib/jvm/java-21-openjdk ./gradlew mcJars mcFabricJar     # every target; -Pmc=1.20.1-forge,1.21.1-neoforge for some
+python3 mc/loom/verify.py --accept-eula [--build] [--merged-fabric] [--targets 1.21.11-fabric 1.20.1-forge]
 ```
 
 Jars land in `build/libs/terrain-diffusion-vulkan-<version>+<release>-<loader>.jar`. The root project is now only the
@@ -83,14 +105,26 @@ Minecraft-free core and its tools (`nnTest`, `explorer`, `pipelineTest`, `ortBen
 `generateModelAssetManifest`); `settings.gradle` leaves the Loom subprojects out when only those tasks are requested,
 so `mc/build.py` does not pay for Loom's game setup.
 
-| Release | Fabric | Forge | NeoForge |
-| --- | --- | --- | --- |
-| 1.21.11 | 0.18.1: 18.9 s | | |
-| 1.21.1 | 0.18.1: 23.5 s | | 21.1.268: 25.1 s |
-| 1.20.6 | 0.18.1: 22.2 s | | |
-| 1.20.1 | 0.18.1: 30.9 s (Java 17) | 47.4.29: 32.8 s (Java 17) | |
-| 1.19.4 | 0.18.1: 29.1 s (Java 17) | | |
-| 1.18.2 | 0.18.1: 41.1 s (Java 17) | | |
+`verify.py --merged-fabric` (Fabric targets on the one merged jar `+1.17.1-1.21.11-fabric`), seconds per run:
 
-The world-creation scale screen (Customize button for the Terrain Diffusion world type) is ported to Mojang names
-for Fabric 1.21.11 (`src/client/1.21.11`); it compiles and remaps, but no client run has been tested.
+| Release | Fabric (merged jar) | Forge | NeoForge |
+| --- | --- | --- | --- |
+| 1.21.11 | 0.18.1: 20.8 s | | |
+| 1.21.1 | 0.18.1: 25.1 s | | 21.1.268: 26.7 s |
+| 1.20.6 | 0.18.1: 24.8 s | | |
+| 1.20.1 | 0.18.1: 32.6 s (Java 17) | 47.4.29: 37.2 s (Java 17) | |
+| 1.19.4 | 0.18.1: 39.4 s (Java 17) | | |
+| 1.18.2 | 0.18.1: 48.0 s (Java 17) | | |
+| 1.17.1 | 0.18.1: 36.7 s (Java 17) | 37.1.1: 49.5 s (Java 17) | |
+
+The world-creation settings screen (Customize for the Terrain Diffusion world type, one slider per
+`WorldSettings.Field`) is the base client code in `mc/src/java/.../mc/client` and `mixin/client`, with overlays by era:
+`1.21.11` (`ClientScreens` on `Minecraft`, `UiTest` tab bar by type), `1.21.1` (no `OptionsList.addHeader`: text rows;
+`openFresh` builds the pack repository; pre-1.21.9 `onPress()`), `1.20.6` (`OptionsSubScreen` without a list of its own),
+`1.20.1`/`1.19.4` (two-column screen: the options list only takes option instances; `GuiGraphics`/`PoseStack`), and
+`1.18.2`, whose client world types are hard-coded `WorldPreset`s: `WorldPresetMixin` adds "Terrain Diffusion" with the
+screen as its editor, `CreateWorldScreenMixin` marks the choice and `NewWorldTypeMixin` lets the integrated server
+rebuild the world with `WorldTypes.create` (the same generator as the `level-type` path) from its loaded registries
+(the client screen only has the built-in ones). Tested on real headless clients (Xvfb): Fabric 1.21.11 and 1.18.2 on
+the merged jar, Forge 1.20.1 and NeoForge 1.21.1 through `runClient`; each creates a world with non-default settings
+and the integrated server logs them.

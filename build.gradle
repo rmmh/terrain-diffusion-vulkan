@@ -209,3 +209,22 @@ tasks.register('mcJars') {
     description = 'Builds the per-release mod jars for obfuscated Minecraft releases'
     dependsOn subprojects.collect { "${it.path}:remapJar" }
 }
+
+// One Fabric jar for every obfuscated release (1.18.2 to 1.21.11): the per-release Fabric jars above, all remapped to
+// intermediary, combined by mc/loom/merge.py (each release's adapter, client code and pack keep their own namespace;
+// VersionedMixins enables the running release's). Needs every Fabric target, so it ignores -Pmc.
+tasks.register('mcFabricJar', Exec) { task ->
+    description = 'Combines the per-release Fabric jars into one jar for Minecraft 1.18.2 to 1.21.11'
+    def fabric = subprojects.findAll { it.name.endsWith('-fabric') }
+    dependsOn fabric.collect { "${it.path}:remapJar" }
+    def releases = fabric.collect { (it.name =~ /^mc-(.+)-fabric$/)[0][1] as String }
+    def key = { String r -> r.tokenize('.').collect { (it as int) + 1000 }.join('.') }
+    releases.sort { key(it) }
+    def out = layout.buildDirectory.file("libs/${rootProject.property('archives_base_name')}-${rootProject.property('mod_version')}+${releases ? releases.first() + '-' + releases.last() : 'none'}-fabric.jar")
+    // remapJar copies each per-release jar to build/libs (mc/loom/target.gradle).
+    def jars = releases.collect { layout.buildDirectory.file("libs/${rootProject.property('archives_base_name')}-${rootProject.property('mod_version')}+${it}-fabric.jar").get().asFile }
+    task.inputs.files(jars)
+    task.inputs.file(file('mc/loom/merge.py'))
+    task.outputs.file(out)
+    commandLine(['python3', file('mc/loom/merge.py').absolutePath, out.get().asFile.absolutePath] + jars*.absolutePath)
+}
