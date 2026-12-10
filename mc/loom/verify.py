@@ -273,8 +273,10 @@ def main():
     parser.add_argument('--jar', help='run every target on this jar (e.g. the universal jar from mc/universal.py)')
     parser.add_argument('--merged-fabric', action='store_true',
                         help='run the Fabric targets on the merged Fabric jar (./gradlew mcFabricJar)')
-    parser.add_argument('--jobs', type=int, default=4,
-                        help='servers at once (default 4; each has its own directory and port 0)')
+    # Releases up to 1.20.4 pre-generate a 441-chunk spawn area before "Done"; four of those sharing the GPU push
+    # some past the one-minute budget, so default to two.
+    parser.add_argument('--jobs', type=int, default=2,
+                        help='servers at once (default 2; each has its own directory and port 0)')
     args = parser.parse_args()
     if args.build:
         env = dict(os.environ, JAVA_HOME=os.environ.get('TD_GRADLE_JAVA_HOME', '/usr/lib/jvm/java-21-openjdk'))
