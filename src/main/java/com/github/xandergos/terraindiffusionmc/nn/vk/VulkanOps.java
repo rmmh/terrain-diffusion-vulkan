@@ -1,6 +1,7 @@
 package com.github.xandergos.terraindiffusionmc.nn.vk;
 
 import com.github.xandergos.terraindiffusionmc.nn.ConvWeight;
+import com.github.xandergos.terraindiffusionmc.nn.Half;
 import com.github.xandergos.terraindiffusionmc.nn.Modulation;
 import com.github.xandergos.terraindiffusionmc.nn.Ops;
 import com.github.xandergos.terraindiffusionmc.nn.Tensor;
@@ -227,13 +228,13 @@ public final class VulkanOps implements Ops, AutoCloseable {
 
     private static short[] toHalf(float[] v) {
         short[] h = new short[v.length];
-        for (int i = 0; i < v.length; i++) h[i] = Float.floatToFloat16(v[i]);
+        for (int i = 0; i < v.length; i++) h[i] = Half.fromFloat(v[i]);
         return h;
     }
 
     private static float[] fromHalf(short[] h) {
         float[] v = new float[h.length];
-        for (int i = 0; i < h.length; i++) v[i] = Float.float16ToFloat(h[i]);
+        for (int i = 0; i < h.length; i++) v[i] = Half.toFloat(h[i]);
         return v;
     }
 

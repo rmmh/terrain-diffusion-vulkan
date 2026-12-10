@@ -1,6 +1,6 @@
 package com.github.xandergos.terraindiffusionmc.config;
 
-import net.fabricmc.loader.api.FabricLoader;
+import com.github.xandergos.terraindiffusionmc.Platform;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -64,6 +64,15 @@ public final class TerrainDiffusionConfig {
         return readInt("explorer.port", DEFAULT_EXPLORER_PORT);
     }
 
+    /**
+     * Address the explorer HTTP server listens on: 127.0.0.1 (this machine only, the default), :: or 0.0.0.0
+     * (every interface, so other machines can open it), or a specific local address.
+     */
+    public static String explorerBindAddress() {
+        String value = PROPERTIES.getProperty("explorer.bind_address");
+        return value == null || value.isBlank() ? "127.0.0.1" : value.trim();
+    }
+
     /** Whether to validate SHA-256 for pre-existing local model files before use. */
     public static boolean validateModel() {
         return readBoolean("validate_model", DEFAULT_VALIDATE_MODEL);
@@ -114,7 +123,7 @@ public final class TerrainDiffusionConfig {
 
     private static Path resolveConfigPath() {
         try {
-            return FabricLoader.getInstance().getConfigDir().resolve(FILE_NAME);
+            return Platform.configDir().resolve(FILE_NAME);
         } catch (RuntimeException e) {
             System.err.println("Fabric Loader config directory unavailable: " + e.getMessage());
             return null;

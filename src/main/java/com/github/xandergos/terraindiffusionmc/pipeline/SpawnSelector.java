@@ -4,7 +4,6 @@ import com.github.xandergos.terraindiffusionmc.config.TerrainDiffusionConfig;
 import com.github.xandergos.terraindiffusionmc.infinitetensor.FloatTensor;
 import com.github.xandergos.terraindiffusionmc.world.HeightConverter;
 import com.github.xandergos.terraindiffusionmc.world.WorldScaleManager;
-import net.minecraft.util.math.BlockPos;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -25,14 +24,17 @@ public final class SpawnSelector {
      */
     private static final int COARSE_TO_NATIVE = 32 * WorldPipelineModelConfig.latentCompression();
 
+    /** A block position, kept free of Minecraft types so this class works without the game. */
+    public record Spawn(int x, int y, int z) {}
+
     private SpawnSelector() {}
 
     /**
      * Finds the nearest fully-land coarse pixel to (0, 0) and converts it to a block-space
-     * {@link BlockPos}. Falls back to (0, 64, 0) if no suitable pixel is found within the
+     * {@link Spawn}. Falls back to (0, 64, 0) if no suitable pixel is found within the
      * configured maximum search region.
      */
-    public static BlockPos findSpawnBlockPos() {
+    public static Spawn findSpawn() {
         int initialSize = TerrainDiffusionConfig.spawnSearchInitialSize();
         int maxSize = TerrainDiffusionConfig.spawnSearchMaxSize();
         int scale = WorldScaleManager.getCurrentScale();
@@ -57,7 +59,7 @@ public final class SpawnSelector {
             int H = ci1 - ci0;
             int W = cj1 - cj0;
 
-            BlockPos candidate = findNearestLandPixel(coarse, H, W, ci0, cj0, scale);
+            Spawn candidate = findNearestLandPixel(coarse, H, W, ci0, cj0, scale);
             if (candidate != null) {
                 LOG.info("SpawnSelector: found land spawn at {} (coarse region {}x{})", candidate, regionSize, regionSize);
                 return candidate;
@@ -88,9 +90,9 @@ public final class SpawnSelector {
     /**
      * Returns a spawn position at block (0, 0) using the heightmap Y, clamped to at least 64.
      */
-    private static BlockPos fallbackToOrigin() {
+    private static Spawn fallbackToOrigin() {
         LOG.warn("SpawnSelector: falling back to origin (0, ?, 0)");
-        return new BlockPos(0, heightmapY(0, 0), 0);
+        return new Spawn(0, heightmapY(0, 0), 0);
     }
 
     /**
@@ -106,7 +108,7 @@ public final class SpawnSelector {
      * @param scale  current world scale (blocks per native pixel)
      * @return block-space position, or null if no valid pixel found
      */
-    private static BlockPos findNearestLandPixel(FloatTensor coarse, int H, int W,
+    private static Spawn findNearestLandPixel(FloatTensor coarse, int H, int W,
                                                   int ci0, int cj0, int scale) {
         // Center of the queried region in local (row, col) indices
         int centerRow = H / 2;
@@ -135,7 +137,7 @@ public final class SpawnSelector {
                         int blockX = cj * COARSE_TO_NATIVE * scale;
                         int blockZ = ci * COARSE_TO_NATIVE * scale;
                         int blockY = heightmapY(blockX, blockZ);
-                        return new BlockPos(blockX, blockY, blockZ);
+                        return new Spawn(blockX, blockY, blockZ);
                     }
                 }
             }

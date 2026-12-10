@@ -1,7 +1,5 @@
 package com.github.xandergos.terraindiffusionmc.world;
 
-import net.minecraft.server.world.ServerWorld;
-
 /**
  * Runtime access for world-scoped terrain scale.
  */
@@ -16,25 +14,6 @@ public final class WorldScaleManager {
     }
 
     /**
-     * Loads or creates per-world scale settings and sets the active runtime value.
-     *
-     * <p>If the world has no explicit stored scale yet, this applies pending
-     * world-creation selection when present, otherwise falls back to {@value #DEFAULT_SCALE}.
-     */
-    public static void initializeForWorld(ServerWorld serverWorld) {
-        WorldScaleSettingsState worldScaleSettingsState = serverWorld.getPersistentStateManager()
-                .getOrCreate(WorldScaleSettingsState.TYPE);
-
-        if (!worldScaleSettingsState.hasExplicitScale()) {
-            Integer pendingScale = WorldScaleSelectionState.consumePendingScale();
-            int resolvedScale = pendingScale != null ? pendingScale : DEFAULT_SCALE;
-            worldScaleSettingsState.setScale(resolvedScale);
-        }
-
-        currentScale = clampScale(worldScaleSettingsState.getScale());
-    }
-
-    /**
      * Returns the currently active world scale.
      */
     public static int getCurrentScale() {
@@ -42,14 +21,10 @@ public final class WorldScaleManager {
     }
 
     /**
-     * Updates world scale for the currently loaded world and persists it immediately.
+     * Sets the active world scale (the Minecraft side persists it per world; see the adapter's WorldScaleData).
      */
-    public static void setCurrentScale(ServerWorld serverWorld, int configuredScale) {
-        int clampedScale = clampScale(configuredScale);
-        WorldScaleSettingsState worldScaleSettingsState = serverWorld.getPersistentStateManager()
-                .getOrCreate(WorldScaleSettingsState.TYPE);
-        worldScaleSettingsState.setScale(clampedScale);
-        currentScale = clampedScale;
+    public static void setCurrentScale(int configuredScale) {
+        currentScale = clampScale(configuredScale);
     }
 
     /**

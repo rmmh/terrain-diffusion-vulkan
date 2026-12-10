@@ -58,9 +58,13 @@ public final class ExplorerServer {
      * Start the server if not already running. Returns the port.
      */
     public static synchronized int startIfNotRunning() throws IOException {
+        return startIfNotRunning(TerrainDiffusionConfig.explorerBindAddress(), TerrainDiffusionConfig.explorerPort());
+    }
+
+    /** Start the server on the given address and port if not already running. Returns the port. */
+    public static synchronized int startIfNotRunning(String bindAddress, int port) throws IOException {
         if (SERVER != null) return SERVER_PORT;
-        int port = TerrainDiffusionConfig.explorerPort();
-        InetSocketAddress addr = new InetSocketAddress("127.0.0.1", port);
+        InetSocketAddress addr = new InetSocketAddress(bindAddress, port);
         HttpServer server = HttpServer.create(addr, 0);
         server.createContext("/", ExplorerServer::handleRoot);
         server.createContext("/api/status", ExplorerServer::handleStatus);
@@ -80,7 +84,7 @@ public final class ExplorerServer {
         server.start();
         SERVER = server;
         SERVER_PORT = port;
-        LOG.info("Terrain explorer started at http://127.0.0.1:{}", port);
+        LOG.info("Terrain explorer listening on {} port {}", bindAddress, port);
         return port;
     }
 

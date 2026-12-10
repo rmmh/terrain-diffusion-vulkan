@@ -3,7 +3,7 @@ package com.github.xandergos.terraindiffusionmc.pipeline;
 import com.google.gson.Gson;
 import com.google.gson.reflect.TypeToken;
 import com.github.xandergos.terraindiffusionmc.config.TerrainDiffusionConfig;
-import net.fabricmc.loader.api.FabricLoader;
+import com.github.xandergos.terraindiffusionmc.Platform;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -41,9 +41,10 @@ public final class ModelAssetManager {
     private static final Logger LOG = LoggerFactory.getLogger(ModelAssetManager.class);
     private static final String MANIFEST_RESOURCE_PATH = "/model-assets-manifest.json";
     private static final long PROGRESS_LOG_THRESHOLD_BYTES = 100L * 1024L * 1024L;
-    private static final Path MODEL_DIRECTORY = FabricLoader.getInstance()
-            .getGameDir()
-            .resolve("terrain-diffusion-vulkan-models");
+    private static Path modelDirectory() {
+        return Platform.gameDir().resolve("terrain-diffusion-vulkan-models");
+    }
+
     private static final AtomicBoolean READY = new AtomicBoolean(false);
     private static final Gson GSON = new Gson();
     private static final Type MANIFEST_TYPE = new TypeToken<ModelAssetManifest>() {}.getType();
@@ -63,15 +64,15 @@ public final class ModelAssetManager {
                 return;
             }
             try {
-                Files.createDirectories(MODEL_DIRECTORY);
+                Files.createDirectories(modelDirectory());
                 ModelAssetManifest manifest = loadManifest();
                 String offlineHelpUrl = buildOfflineHelpUrl(manifest);
                 boolean shouldValidatePreExistingModels = TerrainDiffusionConfig.validateModel();
-                LOG.info("Preparing terrain diffusion model assets in {}", MODEL_DIRECTORY);
+                LOG.info("Preparing terrain diffusion model assets in {}", modelDirectory());
                 for (Map.Entry<String, ManifestAsset> assetEntry : manifest.assets.entrySet()) {
                     String fileName = assetEntry.getKey();
                     ManifestAsset assetMetadata = assetEntry.getValue();
-                    Path localAssetPath = MODEL_DIRECTORY.resolve(fileName);
+                    Path localAssetPath = modelDirectory().resolve(fileName);
                     ensureSingleAsset(localAssetPath, assetMetadata, manifest.revision, offlineHelpUrl, shouldValidatePreExistingModels);
                 }
                 LOG.info("Terrain diffusion model assets ready");
@@ -88,7 +89,7 @@ public final class ModelAssetManager {
      * Returns the local path for an asset in the model directory.
      */
     public static Path resolveAssetPath(String fileName) {
-        return MODEL_DIRECTORY.resolve(fileName);
+        return modelDirectory().resolve(fileName);
     }
 
     private static void ensureSingleAsset(

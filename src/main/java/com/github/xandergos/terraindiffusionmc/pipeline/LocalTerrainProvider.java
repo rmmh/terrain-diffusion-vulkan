@@ -1,6 +1,7 @@
 package com.github.xandergos.terraindiffusionmc.pipeline;
 
 import com.github.xandergos.terraindiffusionmc.infinitetensor.FloatTensor;
+import com.github.xandergos.terraindiffusionmc.world.VanillaClimate;
 import com.github.xandergos.terraindiffusionmc.world.WorldScaleManager;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -47,12 +48,15 @@ public final class LocalTerrainProvider {
     public static final class HeightmapData {
         public final short[][] heightmap;
         public final short[][] biomeIds;
+        /** Vanilla climate parameters per block, packed (see VanillaClimate): [param * H * W + row * W + col]. */
+        public final short[] climate;
         public final int width;
         public final int height;
 
-        public HeightmapData(short[][] heightmap, short[][] biomeIds, int width, int height) {
+        public HeightmapData(short[][] heightmap, short[][] biomeIds, short[] climate, int width, int height) {
             this.heightmap = heightmap;
             this.biomeIds  = biomeIds;
+            this.climate   = climate;
             this.width     = width;
             this.height    = height;
         }
@@ -79,6 +83,13 @@ public final class LocalTerrainProvider {
     private final WorldPipeline pipeline;
 
     private static final Object INIT_LOCK = new Object();
+    /** Bumped whenever cached terrain becomes stale (new world, seed or scale), so callers' own caches can tell. */
+    private static volatile long cacheEpoch;
+
+    /** Changes whenever previously fetched heightmaps may no longer be valid. */
+    public static long cacheEpoch() {
+        return cacheEpoch;
+    }
 
     private LocalTerrainProvider(long seed, PipelineModels models) {
         this.pipeline = new WorldPipeline(seed, models);
@@ -89,6 +100,7 @@ public final class LocalTerrainProvider {
         PipelineModels.awaitLoad();
         PipelineModels models = PipelineModels.getInstance();
         if (models == null) throw new IllegalStateException("PipelineModels failed to load");
+        cacheEpoch++;
         if (INSTANCE == null) {
             INSTANCE = new LocalTerrainProvider(seed, models);
             instanceSeed = seed;
@@ -103,7 +115,8 @@ public final class LocalTerrainProvider {
     public static LocalTerrainProvider getInstance() {
         if (INSTANCE != null) return INSTANCE;
 
-        synchronized(INIT_LOCK) {
+        // Same monitor as init(): otherwise a lookup racing world load could replace the seeded instance.
+        synchronized (LocalTerrainProvider.class) {
             if (INSTANCE != null) return INSTANCE;
             PipelineModels.awaitLoad();
             PipelineModels models = PipelineModels.getInstance();
@@ -116,6 +129,7 @@ public final class LocalTerrainProvider {
     }
 
     public static void clearCache() {
+        cacheEpoch++;
         CACHE.clear();
         PENDING.clear();
     }
@@ -157,6 +171,7 @@ public final class LocalTerrainProvider {
             LocalTerrainProvider provider = getInstance();
             provider.pipeline.setSeed(newSeed);
             instanceSeed = newSeed;
+            cacheEpoch++;
             CACHE.clear();
             PENDING.clear();
             return null;
@@ -253,7 +268,7 @@ public final class LocalTerrainProvider {
         float[] climate  = out[1];
 
         short[] biomeFlat = BiomeClassifier.classify(elevFlat, climate, i1, j1, elevPadded, H, W, NATIVE_RESOLUTION);
-        return buildHeightmapData(elevFlat, biomeFlat, H, W);
+        return buildHeightmapData(elevFlat, biomeFlat, vanillaClimate(elevFlat, climate, H, W), H, W);
     }
 
     // =========================================================================
@@ -299,7 +314,7 @@ public final class LocalTerrainProvider {
         float[] elevOut = addElevationNoise(elevSmooth, elevPadded, i1, j1, H, W, pixelSizeM);
 
         short[] biomeFlat = BiomeClassifier.classify(elevSmooth, climate, i1, j1, elevPadded, H, W, pixelSizeM);
-        return buildHeightmapData(elevOut, biomeFlat, H, W);
+        return buildHeightmapData(elevOut, biomeFlat, vanillaClimate(elevOut, climate, H, W), H, W);
     }
 
     // =========================================================================
@@ -385,7 +400,23 @@ public final class LocalTerrainProvider {
         return a;
     }
 
-    private static HeightmapData buildHeightmapData(float[] elevFlat, short[] biomeFlat, int H, int W) {
+    /** Vanilla biome parameters per block from elevation and the (temp, seasonality, precip, ...) climate planes. */
+    private static short[] vanillaClimate(float[] elev, float[] climate, int H, int W) {
+        int n = H * W;
+        short[] out = new short[VanillaClimate.COUNT * n];
+        float[] p = new float[VanillaClimate.COUNT];
+        for (int i = 0; i < n; i++) {
+            if (climate != null) {
+                VanillaClimate.compute(climate[i], climate[n + i], climate[2 * n + i], elev[i], p);
+            } else {
+                VanillaClimate.compute(15f, 0f, 800f, elev[i], p);
+            }
+            for (int k = 0; k < VanillaClimate.COUNT; k++) out[k * n + i] = VanillaClimate.pack(p[k]);
+        }
+        return out;
+    }
+
+    private static HeightmapData buildHeightmapData(float[] elevFlat, short[] biomeFlat, short[] climate, int H, int W) {
         short[][] heightmap = new short[H][W];
         short[][] biomeIds  = new short[H][W];
         for (int r = 0; r < H; r++)
@@ -394,6 +425,6 @@ public final class LocalTerrainProvider {
                 heightmap[r][c] = (short) Math.max(-32768, Math.min(32767, (int) Math.floor(e)));
                 biomeIds[r][c]  = biomeFlat[r * W + c];
             }
-        return new HeightmapData(heightmap, biomeIds, W, H);
+        return new HeightmapData(heightmap, biomeIds, climate, W, H);
     }
 }

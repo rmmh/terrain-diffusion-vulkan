@@ -102,7 +102,7 @@ public final class Safetensors {
         switch (e.dtype) {
             case "F32" -> buf.asFloatBuffer().get(out);
             case "F16" -> {
-                for (int i = 0; i < n; i++) out[i] = Float.float16ToFloat(buf.getShort(2 * i));
+                for (int i = 0; i < n; i++) out[i] = Half.toFloat(buf.getShort(2 * i));
             }
             default -> { // BF16: upper 16 bits of an IEEE float
                 for (int i = 0; i < n; i++) out[i] = Float.intBitsToFloat((buf.getShort(2 * i) & 0xFFFF) << 16);
