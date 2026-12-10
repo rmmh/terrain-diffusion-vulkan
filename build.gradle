@@ -1,13 +1,15 @@
 plugins {
-    id 'fabric-loom' version '1.13-SNAPSHOT'
-    id 'maven-publish'
+    id 'java'
+    // Per-release mod jars (subprojects :mc-<release>-<loader>, see settings.gradle and mc/loom/target.gradle).
+    id 'dev.architectury.loom' version '1.13-SNAPSHOT' apply false
 }
 
 import groovy.json.JsonOutput
 import groovy.json.JsonSlurper
 import java.security.MessageDigest
 
-def withSourcesJar = project.hasProperty('withSourcesJar') && project.property('withSourcesJar').toString().toLowerCase() == 'true'
+// The root project is the Minecraft-free core (inference, pipeline, explorer, config) plus its tools. Mod jars:
+// mc/build.py (unobfuscated 26.x, universal) and the Loom subprojects (obfuscated 1.18.2 to 1.21.11).
 
 def generatedManifestDirectory = layout.buildDirectory.dir('generated/model-assets').get().asFile
 def generatedManifestFile = new File(generatedManifestDirectory, 'model-assets-manifest.json')
@@ -27,37 +29,25 @@ def modelAssets = [
         'pipeline_data.json'        : [project.pipeline_data_repo, project.pipeline_data_revision, 'pipeline_data.json'],
 ]
 
-version = "${project.mod_version}+${project.minecraft_version}"
+version = project.mod_version
 group = project.maven_group
 
 base {
-    archivesName = project.archives_base_name
+    archivesName = "${project.archives_base_name}-core"
 }
 
-loom {
-    splitEnvironmentSourceSets()
-
-    mods {
-        "terrain-diffusion-vulkan" {
-            sourceSet sourceSets.main
-            sourceSet sourceSets.client
-        }
-    }
-
-    runs {
-        configureEach {
-            ideConfigGenerated true
-        }
-    }
-}
-
-fabricApi {
-    configureDataGeneration {
-        client = true
-    }
-}
-
+// The core: src/main/java minus any file importing Minecraft or Fabric (same rule as mc/build.py CORE_EXCLUDES).
+def coreExclude = ~/(?m)^import (net\.minecraft|net\.fabricmc)\./
 sourceSets {
+    main {
+        java {
+            exclude { element -> !element.directory && element.file.name.endsWith('.java') && (element.file.text =~ coreExclude).find() }
+        }
+        resources {
+            // Worldgen data is derived per release (mc/datagen.py); loader metadata comes from mc/src/resources.
+            exclude 'data/**'
+        }
+    }
     // ONNX Runtime comparison tools; not part of the mod jar.
     verify {
         java.srcDir 'src/verify/java'
@@ -65,20 +55,17 @@ sourceSets {
 }
 
 repositories {
-    // Add repositories to retrieve artifacts from in here.
-    // You should only use this when depending on other mods because
-    // Loom adds the essential maven repositories to download Minecraft and libraries from automatically.
-    // See https://docs.gradle.org/current/userguide/declaring_repositories.html
-    // for more information about repositories.
+    mavenCentral()
+    maven { url = 'https://libraries.minecraft.net/' }
 }
 
 dependencies {
-    // To change the versions see the gradle.properties file
-    minecraft "com.mojang:minecraft:${project.minecraft_version}"
-    mappings "net.fabricmc:yarn:${project.yarn_mappings}:v2"
-    modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
-
-    modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
+    // What the game provides at runtime (versions as in Minecraft 1.21.11).
+    implementation 'com.google.code.gson:gson:2.13.2'
+    implementation 'org.slf4j:slf4j-api:2.0.17'
+    implementation 'net.java.dev.jna:jna:5.17.0'
+    runtimeOnly 'org.apache.logging.log4j:log4j-slf4j2-impl:2.25.2'
+    runtimeOnly 'org.apache.logging.log4j:log4j-core:2.25.2'
 
     // Verification tooling only (never shipped): ONNX Runtime baseline benchmarks.
     verifyImplementation "com.microsoft.onnxruntime:onnxruntime_gpu:1.32.0"
@@ -110,74 +97,22 @@ sourceSets.main.resources.srcDir(generatedShaderDirectory)
 processResources {
     dependsOn 'generateModelAssetManifest'
     dependsOn 'compileShaders'
-    inputs.property "version", project.version
-    inputs.property "minecraft_version", project.minecraft_version
-    inputs.property "loader_version", project.loader_version
-    filteringCharset "UTF-8"
     from(generatedManifestFile) {
         into ''
     }
-
-    filesMatching("fabric.mod.json") {
-        expand "version": project.version,
-                "minecraft_version": project.minecraft_version,
-                "loader_version": project.loader_version
-    }
 }
 
-def targetJavaVersion = 21
+// The core runs on Java 17+ (Minecraft 1.18.2 and up).
 tasks.withType(JavaCompile).configureEach {
-    // ensure that the encoding is set to UTF-8, no matter what the system default is
-    // this fixes some edge cases with special characters not displaying correctly
-    // see http://yodaconditions.net/blog/fix-for-java-file-encoding-problems-with-gradle.html
-    // If Javadoc is generated, this must be specified in that task too.
-    it.options.encoding = "UTF-8"
-    if (targetJavaVersion >= 10 || JavaVersion.current().isJava10Compatible()) {
-        it.options.release.set(targetJavaVersion)
-    }
+    options.encoding = 'UTF-8'
+    options.release.set(17)
 }
-
-java {
-    def javaVersion = JavaVersion.toVersion(targetJavaVersion)
-    sourceCompatibility = javaVersion
-    targetCompatibility = javaVersion
-    // Only use toolchain if current Java version is less than target
-    // Commented out toolchain to avoid detection issues when Java 21 is already installed
-    // if (JavaVersion.current() < javaVersion) {
-    //     toolchain.languageVersion = JavaLanguageVersion.of(targetJavaVersion)
-    // }
-    // Loom attaches RemapSourcesJar to "build" when this is enabled. Off by default; use -PwithSourcesJar=true.
-    if (withSourcesJar) {
-        withSourcesJar()
-    }
-}
-
-jar {
-    from("LICENSE") {
-        rename { "${it}_${project.archivesBaseName}" }
-    }
+tasks.named('compileVerifyJava') {
+    options.release.set(21)
 }
 
 tasks.withType(JavaExec).configureEach {
     systemProperty 'log4j2.configurationFile', rootProject.file('log4j2-dev.xml').absolutePath
-}
-
-// configure the maven publication
-publishing {
-    publications {
-        create("mavenJava", MavenPublication) {
-            artifactId = project.archives_base_name
-            from components.java
-        }
-    }
-
-    // See https://docs.gradle.org/current/userguide/publishing_maven.html for information on how to set up publishing.
-    repositories {
-        // Add repositories to publish to here.
-        // Notice: This block does NOT have the same function as the block in the top level.
-        // The repositories here will be used for publishing your artifact, not for
-        // retrieving dependencies.
-    }
 }
 
 // Validates/benchmarks the native inference backends against reference outputs.
@@ -190,6 +125,17 @@ tasks.register('nnTest', JavaExec) {
     args((project.findProperty('nnArgs') ?: '').toString().split(' ').findAll { it })
     // Forward -Pterraindiffusion.vulkan.*=... as system properties (e.g. -Pterraindiffusion.vulkan.profile=true).
     project.properties.findAll { it.key.toString().startsWith('terraindiffusion.') }.each { k, v -> systemProperty k, v }
+}
+
+// Terrain explorer without Minecraft. ./gradlew explorer -PexplorerArgs="--seed 123 --scale 2 --dir run"
+// Listens on every interface (::) by default; pass --bind 127.0.0.1 to keep it to this machine.
+tasks.register('explorer', JavaExec) {
+    description = 'Runs the terrain explorer web UI standalone'
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'com.github.xandergos.terraindiffusionmc.explorer.ExplorerMain'
+    jvmArgs '-Xmx4g'
+    workingDir = rootProject.projectDir
+    args((project.findProperty('explorerArgs') ?: '').toString().split(' ').findAll { it })
 }
 
 task pipelineTest(type: JavaExec, dependsOn: compileJava) {
@@ -251,4 +197,15 @@ String sha256Hex(byte[] fileBytes) {
         hexBuilder.append(String.format('%02x', digestByte))
     }
     return hexBuilder.toString()
+}
+
+// Per-release mod jars (Architectury Loom, Mojang names): see mc/loom/target.gradle.
+subprojects {
+    apply from: rootProject.file('mc/loom/target.gradle')
+}
+
+// Every per-release jar that settings.gradle included (-Pmc=... selects some).
+tasks.register('mcJars') {
+    description = 'Builds the per-release mod jars for obfuscated Minecraft releases'
+    dependsOn subprojects.collect { "${it.path}:remapJar" }
 }

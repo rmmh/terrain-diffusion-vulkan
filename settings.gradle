@@ -1,9 +1,34 @@
 pluginManagement {
     repositories {
-        maven {
-            name = 'Fabric'
-            url = 'https://maven.fabricmc.net/'
-        }
+        maven { name = 'Fabric'; url = 'https://maven.fabricmc.net/' }
+        maven { name = 'Architectury'; url = 'https://maven.architectury.dev/' }
+        maven { name = 'MinecraftForge'; url = 'https://maven.minecraftforge.net/' }
+        maven { name = 'NeoForged'; url = 'https://maven.neoforged.net/releases/' }
         gradlePluginPortal()
+    }
+}
+
+rootProject.name = 'terrain-diffusion-vulkan'
+
+// Per-release mod jars for obfuscated Minecraft (1.18.2 to 1.21.11): one Architectury Loom subproject per
+// (release, loader) in mc/loom/targets.json, named like :mc-1.20.1-forge (directory mc/loom/<release>-<loader>).
+// Loom sets up each release's game at configuration time, so the subprojects are left out when only core tasks
+// were asked for (mc/build.py runs `compileShaders generateModelAssetManifest`). -Pmc=1.20.1-forge,1.21.1-neoforge
+// selects some of them; -Pmc=none none.
+def coreTasks = ['compileShaders', 'generateModelAssetManifest', 'nnTest', 'ortBench', 'explorer', 'pipelineTest']
+def requested = gradle.startParameter.taskNames.collect { it.replaceFirst('^:', '') }
+def selection = gradle.startParameter.projectProperties.get('mc')
+def coreOnly = !requested.isEmpty() && requested.every { coreTasks.contains(it) || it.startsWith('-') }
+if (selection != 'none' && !(coreOnly && selection == null)) {
+    def targets = new groovy.json.JsonSlurper().parse(file('mc/loom/targets.json'))
+    def wanted = selection ? selection.split(',')*.trim() as Set : null
+    targets.each { String release, spec ->
+        if (release.startsWith('_')) return
+        spec.loaders.each { String loader, version ->
+            def name = "${release}-${loader}".toString()
+            if (wanted != null && !wanted.contains(name)) return
+            include ":mc-${name}"
+            project(":mc-${name}").projectDir = file("mc/loom/${name}")
+        }
     }
 }

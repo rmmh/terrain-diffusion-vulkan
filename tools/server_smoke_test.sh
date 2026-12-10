@@ -2,8 +2,10 @@
 # End-to-end smoke test on a Fabric dedicated server. Hard limit: 55 s wall time.
 #
 # Usage: tools/server_smoke_test.sh <server dir> <mod jar> [inference.device]
-#   <server dir>: a Fabric 1.21.11 server (fabric-server.jar, eula.txt, fabric-api in mods/) whose
-#                 terrain-diffusion-vulkan-models/ already holds the model files (downloading takes minutes).
+#   <server dir>: a Fabric server (fabric-server.jar, eula.txt) whose terrain-diffusion-vulkan-models/ already
+#                 holds the model files (downloading takes minutes). The mod needs no Fabric API.
+#   <mod jar>:    e.g. build/libs/terrain-diffusion-vulkan-<version>+1.21.11-fabric.jar from ./gradlew mcJars.
+# For every per-release jar (Fabric, Forge, NeoForge) with loaders installed automatically, use mc/loom/verify.py.
 # Creates a fresh world with the terrain diffusion preset, waits for spawn selection, force-loads a
 # 64-chunk area, and prints the mod's log lines plus timings. Exit code 0 only if everything completed.
 set -u

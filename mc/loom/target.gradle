@@ -1,0 +1,244 @@
+// One mod jar for one obfuscated Minecraft release and loader, applied to each :mc-<release>-<loader> subproject
+// (see settings.gradle). The sources are the adapter written in Mojang names (mc/src/java) with this release's
+// overlays (mc/src/versions/<overlay>/, listed in mc/loom/targets.json, later wins), the Minecraft-free core
+// (src/main/java) and, for loaders that need it, the @Mod class. Loom remaps the result to the loader's runtime
+// names (intermediary for Fabric, SRG for Forge 1.20.1; NeoForge 1.21.1 runs on Mojang names).
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
+
+apply plugin: 'dev.architectury.loom'
+
+def match = (project.name =~ /^mc-(.+)-(fabric|forge|neoforge)$/)
+if (!match.matches()) throw new GradleException("unexpected Loom subproject ${project.name}")
+def release = match.group(1)
+def loader = match.group(2)
+def targets = new JsonSlurper().parse(rootProject.file('mc/loom/targets.json'))
+def spec = targets[release]
+def javaVersion = spec.java as int
+def namespace = 'mc' + release.replace('.', '_')
+def adapterPackage = 'com/github/xandergos/terraindiffusionmc/mc'
+def modVersion = rootProject.property('mod_version')
+def platform = project.findProperty('loom.platform') ?: 'fabric'
+if (platform != loader) throw new GradleException("${project.name}: loom.platform is ${platform}, expected ${loader}")
+
+version = "${modVersion}+${release}-${loader}"
+group = rootProject.group
+base { archivesName = rootProject.property('archives_base_name') }
+
+def generatedJava = layout.buildDirectory.dir('generated/adapter/java').get().asFile
+def generatedResources = layout.buildDirectory.dir('generated/adapter/resources').get().asFile
+def mixinConfigName = 'terrain-diffusion-vulkan.mixins.json'
+def clientMixinConfigName = 'terrain-diffusion-vulkan.client.mixins.json'
+// The world-creation scale screen (Fabric only: Forge/NeoForge clients are left out for now).
+def clientSources = loader == 'fabric' && spec.client ? rootProject.file("src/client/${spec.client}") : null
+
+repositories {
+    maven { url = 'https://maven.minecraftforge.net/' }
+    maven { url = 'https://maven.neoforged.net/releases/' }
+}
+
+loom {
+    silentMojangMappingsLicense()
+    if (loader == 'forge') {
+        forge {
+            mixinConfigs = [mixinConfigName]
+        }
+    }
+}
+
+dependencies {
+    minecraft "com.mojang:minecraft:${release}"
+    mappings loom.officialMojangMappings()
+    if (loader == 'fabric') {
+        modImplementation "net.fabricmc:fabric-loader:${spec.loaders.fabric}"
+    } else if (loader == 'forge') {
+        forge "net.minecraftforge:forge:${spec.loaders.forge}"
+    } else {
+        neoForge "net.neoforged:neoforge:${spec.loaders.neoforge}"
+    }
+}
+
+// The base adapter file at `relative` with this release's overlays applied; null if an overlay removes it
+// (an empty overlay file means "not in this release").
+def selectSource = { String relative ->
+    File selected = rootProject.file("mc/src/java/${relative}")
+    for (String overlay : spec.overlays) {
+        File candidate = rootProject.file("mc/src/versions/${overlay}/${relative}")
+        if (candidate.exists()) selected = candidate
+    }
+    return selected.exists() && selected.length() > 0 ? selected : null
+}
+
+def generateAdapter = tasks.register('generateAdapter') {
+    description = "Writes the effective adapter sources and loader metadata for Minecraft ${release} (${loader})"
+    inputs.dir(rootProject.file('mc/src'))
+    inputs.file(rootProject.file('mc/loom/targets.json'))
+    inputs.property('target', "${release}-${loader}-${modVersion}")
+    outputs.dirs(generatedJava, generatedResources)
+    doLast {
+        project.delete(generatedJava, generatedResources)
+        def base = rootProject.file('mc/src/java')
+        def relatives = [] as SortedSet
+        for (String pkg : ['minecraft', 'mixin']) {
+            new File(base, "${adapterPackage}/${pkg}").eachFileMatch(~/.*\.java/) { relatives << "${adapterPackage}/${pkg}/${it.name}".toString() }
+            // Overlays may add classes the base does not have.
+            spec.overlays.each { overlay ->
+                def dir = rootProject.file("mc/src/versions/${overlay}/${adapterPackage}/${pkg}")
+                if (dir.isDirectory()) dir.eachFileMatch(~/.*\.java/) { relatives << "${adapterPackage}/${pkg}/${it.name}".toString() }
+            }
+        }
+        def mixins = []
+        relatives.each { String relative ->
+            File source = selectSource(relative)
+            if (source == null) return
+            boolean isMixin = relative.contains('/mixin/')
+            // Same package moves as mc/build.py adapter_sources(), so VersionedMixins selects this adapter.
+            String text = source.text
+                    .replace('terraindiffusionmc.mc.minecraft', "terraindiffusionmc.mc.${namespace}.minecraft")
+                    .replace('terraindiffusionmc.mc.mixin', "terraindiffusionmc.mc.adapters.${namespace}")
+                    .replace('__ADAPTER_NAMESPACE__', namespace)
+            // The base mixins target unobfuscated 26.x (remap = false); here Loom must remap them.
+            text = text.replaceAll(/@Mixin\(\s*value\s*=\s*([^,()]+?),\s*remap\s*=\s*false\s*\)/, '@Mixin($1)')
+                    .replaceAll(/@Mixin\(\s*targets\s*=\s*("[^"]+"),\s*remap\s*=\s*false\s*\)/, '@Mixin(targets = $1)')
+            // Release-wide renames (targets.json "replace": [regex, replacement] pairs, in order), e.g. Identifier was
+            // ResourceLocation before 1.21.11; they spare overlaying every file for a class rename.
+            (spec.replace ?: []).each { List rule -> text = text.replaceAll(rule[0] as String, rule[1] as String) }
+            String name = new File(relative).name
+            String target = isMixin ? "adapters/${namespace}" : "${namespace}/minecraft"
+            File out = new File(generatedJava, "${adapterPackage}/${target}/${name}")
+            out.parentFile.mkdirs()
+            out.text = text
+            if (isMixin && text.contains('@Mixin')) mixins << name.replace('.java', '')
+        }
+        // Loader glue without Minecraft types: the adapter selector, and the @Mod class Forge/NeoForge want.
+        def glue = ["${adapterPackage}/bootstrap/VersionedMixins.java"]
+        if (loader == 'forge') glue << "${adapterPackage}/loader/ForgeEntry.java"
+        if (loader == 'neoforge') glue << "${adapterPackage}/loader/NeoForgeEntry.java"
+        glue.each { String relative ->
+            File out = new File(generatedJava, relative)
+            out.parentFile.mkdirs()
+            out.text = selectSource(relative).text
+        }
+
+        // Metadata: mc/src/resources templates, filled in for this one release.
+        def values = [
+                version         : modVersion,
+                minecraft_list  : JsonOutput.toJson([release]),
+                minecraft_ranges: "[${release}]".toString(),
+                java            : javaVersion.toString(),
+        ]
+        def fill = { String text ->
+            values.each { k, v -> text = text.replace('${' + k + '}', v) }
+            if (text.contains('${')) throw new GradleException('unfilled template value in loader metadata')
+            text
+        }
+        def resources = rootProject.file('mc/src/resources')
+        def write = { String path, String text ->
+            File out = new File(generatedResources, path)
+            out.parentFile.mkdirs()
+            out.text = text
+        }
+        if (loader == 'fabric') {
+            def mod = new JsonSlurper().parseText(fill(new File(resources, 'fabric.mod.json').text))
+            if (clientSources != null) {
+                mod.mixins = [mixinConfigName, [config: clientMixinConfigName, environment: 'client']]
+            }
+            write('fabric.mod.json', JsonOutput.prettyPrint(JsonOutput.toJson(mod)) + '\n')
+        } else if (loader == 'forge') {
+            // javafml 47 is Forge 1.20.1.
+            def text = fill(new File(resources, 'META-INF/mods.toml').text)
+                    .replaceFirst(/(?m)^loaderVersion=.*$/, "loaderVersion=\"[${spec.loaders.forge.split('-')[1].split('\\.')[0]},)\"")
+            write('META-INF/mods.toml', text)
+        } else {
+            // NeoForge 21.x ships FML 4.
+            def text = fill(new File(resources, 'META-INF/neoforge.mods.toml').text)
+                    .replaceFirst(/(?m)^loaderVersion=.*$/, 'loaderVersion="[4,)"')
+            write('META-INF/neoforge.mods.toml', text)
+        }
+        def config = new JsonSlurper().parse(new File(resources, mixinConfigName))
+        config.package = 'com.github.xandergos.terraindiffusionmc.mc.adapters'
+        config.plugin = 'com.github.xandergos.terraindiffusionmc.mc.bootstrap.VersionedMixins'
+        config.mixins = []
+        config.compatibilityLevel = "JAVA_${javaVersion}".toString()
+        // Forge 1.20.1 ships Mixin 0.8.5.
+        config.minVersion = '0.8.5'
+        write(mixinConfigName, JsonOutput.prettyPrint(JsonOutput.toJson(config)) + '\n')
+        write('terrain-diffusion-mc/adapters.json',
+                JsonOutput.prettyPrint(JsonOutput.toJson([(release): [namespace: namespace, mixins: mixins.sort()]])) + '\n')
+        if (clientSources != null) {
+            def clientMixins = []
+            new File(clientSources, 'com/github/xandergos/terraindiffusionmc/client/mixin').eachFileMatch(~/.*\.java/) {
+                clientMixins << it.name.replace('.java', '')
+            }
+            write(clientMixinConfigName, JsonOutput.prettyPrint(JsonOutput.toJson([
+                    required          : true,
+                    minVersion        : '0.8.5',
+                    package           : 'com.github.xandergos.terraindiffusionmc.client.mixin',
+                    compatibilityLevel: "JAVA_${javaVersion}".toString(),
+                    client            : clientMixins.sort(),
+                    injectors         : [defaultRequire: 1],
+            ])) + '\n')
+        }
+    }
+}
+
+// This release's worldgen data, derived from its vanilla data (mc/loom/packdata.py, mc/datagen.py).
+def generatedPack = layout.buildDirectory.dir('generated/pack').get().asFile
+def javaHome = { int v -> v == 17 ? '/usr/lib/jvm/java-17-openjdk' : '/usr/lib/jvm/java-21-openjdk' }
+def generatePack = tasks.register('generatePack', Exec) {
+    description = "Derives the worldgen data pack for Minecraft ${release} from its vanilla data"
+    inputs.files(rootProject.file('mc/datagen.py'), rootProject.file('mc/loom/packdata.py'), rootProject.file('mc/loom/targets.json'))
+    inputs.dir(rootProject.file('src/main/resources/data'))
+    outputs.dir(generatedPack)
+    def packDir = new File(generatedPack, "terrain-diffusion-mc/packs/${namespace}")
+    commandLine 'python3', rootProject.file('mc/loom/packdata.py').absolutePath, release,
+            (project.findProperty('packJava') ?: "${javaHome(javaVersion)}/bin/java"), packDir.absolutePath
+}
+
+sourceSets {
+    main {
+        java {
+            srcDir generatedJava
+            // The Minecraft-free core, by the same rule as mc/build.py CORE_EXCLUDES.
+            srcDir rootProject.file('src/main/java')
+            def coreExclude = ~/(?m)^import (net\.minecraft|net\.fabricmc)\./
+            exclude { element -> !element.directory && element.file.name.endsWith('.java') && element.file.path.startsWith(rootProject.file('src/main/java').path) && (element.file.text =~ coreExclude).find() }
+            if (clientSources != null) srcDir clientSources
+        }
+        resources {
+            srcDir generatedResources
+            srcDir generatedPack
+        }
+    }
+}
+
+tasks.named('compileJava') { dependsOn generateAdapter }
+tasks.named('processResources') {
+    dependsOn generateAdapter, generatePack
+    // Shared assets, config defaults, SPIR-V shaders and the model asset manifest, from the core's resources.
+    from(rootProject.tasks.named('processResources'))
+}
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release.set(javaVersion)
+    options.compilerArgs << '-nowarn'
+}
+java {
+    sourceCompatibility = JavaVersion.toVersion(javaVersion)
+    targetCompatibility = JavaVersion.toVersion(javaVersion)
+}
+tasks.named('jar') {
+    manifest {
+        attributes('Implementation-Title': 'Terrain Diffusion (Vulkan)', 'Implementation-Version': modVersion)
+        if (loader != 'fabric') attributes('MixinConfigs': mixinConfigName)
+    }
+}
+// Copy finished jars to build/libs/ at the top, next to mc/build.py's universal jar.
+tasks.named('remapJar') {
+    doLast {
+        project.copy {
+            from archiveFile
+            into rootProject.layout.buildDirectory.dir('libs')
+        }
+    }
+}
