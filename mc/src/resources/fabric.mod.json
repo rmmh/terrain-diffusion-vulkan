@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "id": "terrain-diffusion-vulkan",
+  "version": "${version}",
+  "name": "Terrain Diffusion (Vulkan)",
+  "description": "Terrain Diffusion in Minecraft, with neural network inference on the GPU through Vulkan compute (CPU fallback).",
+  "license": "MIT",
+  "icon": "assets/terrain-diffusion-mc/icon.png",
+  "environment": "*",
+  "mixins": ["terrain-diffusion-vulkan.mixins.json"],
+  "depends": {"fabricloader": ">=0.16.0", "minecraft": ${minecraft_list}, "java": ">=${java}"}
+}

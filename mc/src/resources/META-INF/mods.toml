@@ -1,0 +1,14 @@
+modLoader="javafml"
+loaderVersion="[62,)"
+license="MIT"
+[[mods]]
+modId="terrain_diffusion_vulkan"
+version="${version}"
+displayName="Terrain Diffusion (Vulkan)"
+description='''Terrain Diffusion in Minecraft, with neural network inference on the GPU through Vulkan compute (CPU fallback).'''
+[[dependencies.terrain_diffusion_vulkan]]
+modId="minecraft"
+mandatory=true
+versionRange="${minecraft_ranges}"
+ordering="NONE"
+side="BOTH"

@@ -1,0 +1,19 @@
+{
+  "required": true,
+  "minVersion": "0.8.7",
+  "package": "com.github.xandergos.terraindiffusionmc.mc.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "mixins": [
+    "BootstrapMixin",
+    "BiomeSearchMixin",
+    "DensityFunctionsMixin",
+    "ServerMixin",
+    "CommandsMixin",
+    "PacksMixin",
+    "PacksAccess",
+    "BiomeMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

@@ -124,3 +124,7 @@ bin/
 .cursor/
 .vscode/
 libs/
+# Universal (26.x) build: downloaded game jars, loaders, test servers
+mc/.cache/
+mc/run/
+__pycache__/

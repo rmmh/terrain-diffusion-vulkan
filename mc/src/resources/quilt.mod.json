@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "quilt_loader": {
+    "group": "com.github.xandergos",
+    "id": "terrain-diffusion-vulkan",
+    "version": "${version}",
+    "metadata": {
+      "name": "Terrain Diffusion (Vulkan)",
+      "description": "Terrain Diffusion in Minecraft, with neural network inference on the GPU through Vulkan compute (CPU fallback)."
+    },
+    "intermediate_mappings": "net.fabricmc:intermediary",
+    "depends": [
+      {"id": "minecraft", "versions": ${minecraft_list}},
+      {"id": "java", "versions": ">=${java}"}
+    ]
+  },
+  "mixin": "terrain-diffusion-vulkan.mixins.json"
+}

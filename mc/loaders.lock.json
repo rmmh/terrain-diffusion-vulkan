@@ -1,0 +1,21 @@
+{
+  "fabric-server-26.1-0.20.1.jar": "d5b1d565a02e30b2f5f16345ab628f287407155c124a4367f3cefb7e7b891822",
+  "fabric-server-26.1.1-0.20.1.jar": "67f6411e92ef685d12bbb9e297bfed59177e7b2b3f886231c9efb79f537bd962",
+  "fabric-server-26.1.2-0.20.1.jar": "437a19db02a65d3fce819bb58fdc3f8830875acffe3ed37a7fce1f1da458df37",
+  "fabric-server-26.2-0.20.1.jar": "483670c9c1c30c4cadfdbfbe28c380bdba77f4c201d0dc708fd5ba67bfdff032",
+  "fabric-server-26.3-0.20.1.jar": "d61e8a62519172be01cfaf9a928d458dae38e89413962ecb87b33aa4d1e4ff35",
+  "fabric-server-26.4-0.20.1.jar": "c77571c34e23b273e7e974826b001ab6452feb9077f5b70db947ded06438e8f0",
+  "forge-26.1-62.0.9-installer.jar": "b18b0fd7a28d2b20a6f623c0bc904a811d7def110b3aa81676e533c3b66c05af",
+  "forge-26.1.1-63.0.2-installer.jar": "e45a722454f83c1251dca0f88518a0a8370fac95c1628ff1171519978ee6dabf",
+  "forge-26.1.2-64.1.5-installer.jar": "6e01323837051176762bd466340a601da122f179fe6a00ac616e05429ae07648",
+  "forge-26.2-65.1.5-installer.jar": "6f16aec13c86bcfcdabf69a8deaaf43d4cb07ce50d0aa979c4295d2b0bc3f51d",
+  "forge-26.3-66.1.0-installer.jar": "31b5d7272b97771b586f3bcad3b0ceab40b03117ef437f23ccc8afe11c462b4e",
+  "forge-26.4-67.0.0-installer.jar": "082f912cd03c43dac8ac39d2c1d27468e1496b5b96161fea5b95bb7e06f4c8fb",
+  "neoforge-26.1.0.19-beta-installer.jar": "8fba9309b78ffb14a3791ed64a42b28a4bc924bb38942046949d8b0c7ebd6cc0",
+  "neoforge-26.1.1.15-beta-installer.jar": "210855229fb30c2378e3734902c1d07ff62ed97ff55baac21e57f42594b7c063",
+  "neoforge-26.1.2.124-installer.jar": "7e9c6bf4b615b9abc94ea7992720599884261578322c7e749ebb963d80950486",
+  "neoforge-26.2.0.93-installer.jar": "7618883b9d87186281da2bd2a5e9a11af042ed15112bb63ccfc62bb0230ca699",
+  "neoforge-26.3.0.99-installer.jar": "7eeb74544422b757aa1611f6487a74bf9f4a8c7e04b2023c2080a6e637dfd218",
+  "neoforge-26.4.0.9-beta-installer.jar": "ca3c398d9fe6633ecccdd71dc7904c5cf9fc6d5e4779cc1af5b1db6bb906528a",
+  "quilt-installer-0.15.1.jar": "0a229138caa1b87fd8f5622038410696f98bb85871a279640e7002404c4d0dc2"
+}
