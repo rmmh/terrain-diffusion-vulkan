@@ -1,0 +1,118 @@
+#version 450
+// Fused implicit-GEMM convolution (fp32 SIMT fallback path).
+//   out[n][co][y][x] = epilogue( sum_{ci,ky,kx} W[(ci*k*k + ky*k + kx)][co] * pre(in[n][ci][y+ky-p][x+kx-p]) )
+// Input is the (virtual) channel concatenation [inA * sA, inB * sB]; pre() optionally applies mp_silu.
+// Epilogue 0: none. 1: mp_silu(v * aux[n][co]). 2: clip(aux[n][co][y][x] * wa + v * wb).
+// Flag bit 3: split-K partial (raw sums for K slice gl_WorkGroupID.z, reduced by conv_splitk_reduce.comp).
+#extension GL_EXT_control_flow_attributes : enable
+
+layout(local_size_x = 256) in;
+
+layout(std430, binding = 0) readonly buffer BufA { float inA[]; };
+layout(std430, binding = 1) readonly buffer BufB { float inB[]; };
+layout(std430, binding = 2) readonly buffer BufW { float wt[]; };
+layout(std430, binding = 3) writeonly buffer BufO { float outp[]; };
+layout(std430, binding = 4) readonly buffer BufX { float aux[]; };
+
+layout(push_constant) uniform PC {
+    int N; int H; int W; int cA; int cB; int cout; int k; int flags;
+    float sA; float sB; float wa; float wb; float clipv;
+    int kSplit;   // K elements per split-K slice (multiple of 32), 0 = whole K
+} pc;
+
+const int BM = 64;  // output channels per workgroup
+const int BN = 64;  // pixels per workgroup
+const int BK = 16;
+const float SILU_SCALE = 1.0 / 0.596;
+
+shared float As[BK][BM];
+shared float Bs[BK][BN];
+
+void main() {
+    int tid = int(gl_LocalInvocationID.x);
+    int n0 = int(gl_WorkGroupID.x) * BN;
+    int m0 = int(gl_WorkGroupID.y) * BM;
+    int HW = pc.H * pc.W;
+    int NP = pc.N * HW;
+    int cin = pc.cA + pc.cB;
+    int taps = pc.k * pc.k;
+    int K = cin * taps;
+    int pad = pc.k / 2;
+    bool siluIn = (pc.flags & 1) != 0;
+
+    int tx = tid & 15, ty = tid >> 4;
+    int ln = tid & 63, lk = tid >> 6;  // loader coordinates: column, row base (0..3)
+
+    int lp = n0 + ln;
+    bool lpValid = lp < NP;
+    int lb = lpValid ? lp / HW : 0;
+    int lyx = lp - lb * HW;
+    int ly = lyx / pc.W, lx = lyx - (lyx / pc.W) * pc.W;
+    int lm = m0 + ln;
+    bool lmValid = lm < pc.cout;
+
+    float acc[4][4];
+    [[unroll]] for (int i = 0; i < 4; i++) [[unroll]] for (int j = 0; j < 4; j++) acc[i][j] = 0.0;
+
+    int kBegin = 0, kEnd = K;
+    if (pc.kSplit > 0) {
+        kBegin = int(gl_WorkGroupID.z) * pc.kSplit;
+        kEnd = min(K, kBegin + pc.kSplit);
+    }
+    for (int k0 = kBegin; k0 < kEnd; k0 += BK) {
+        [[unroll]] for (int r = 0; r < 4; r++) {
+            int kk = lk + 4 * r;
+            int kidx = k0 + kk;
+            As[kk][ln] = (kidx < kEnd && lmValid) ? wt[kidx * pc.cout + lm] : 0.0;
+            float bv = 0.0;
+            if (kidx < kEnd && lpValid) {
+                int ci = kidx / taps;
+                int t = kidx - ci * taps;
+                int ky = t / pc.k, kx = t - (t / pc.k) * pc.k;
+                int iy = ly + ky - pad, ix = lx + kx - pad;
+                if (iy >= 0 && iy < pc.H && ix >= 0 && ix < pc.W) {
+                    float v = ci < pc.cA
+                        ? inA[((lb * pc.cA + ci) * pc.H + iy) * pc.W + ix] * pc.sA
+                        : inB[((lb * pc.cB + (ci - pc.cA)) * pc.H + iy) * pc.W + ix] * pc.sB;
+                    if (siluIn) v = v / (1.0 + exp(-v)) * SILU_SCALE;
+                    bv = v;
+                }
+            }
+            Bs[kk][ln] = bv;
+        }
+        barrier();
+        [[unroll]] for (int kk = 0; kk < BK; kk++) {
+            float a[4], b[4];
+            [[unroll]] for (int i = 0; i < 4; i++) a[i] = As[kk][ty + 16 * i];
+            [[unroll]] for (int j = 0; j < 4; j++) b[j] = Bs[kk][tx + 16 * j];
+            [[unroll]] for (int i = 0; i < 4; i++) [[unroll]] for (int j = 0; j < 4; j++) acc[i][j] += a[i] * b[j];
+        }
+        barrier();
+    }
+
+    int epi = (pc.flags >> 1) & 3;
+    [[unroll]] for (int i = 0; i < 4; i++) {
+        int co = m0 + ty + 16 * i;
+        if (co >= pc.cout) continue;
+        [[unroll]] for (int j = 0; j < 4; j++) {
+            int p = n0 + tx + 16 * j;
+            if (p >= NP) continue;
+            int b = p / HW;
+            int yx = p - b * HW;
+            int o = (b * pc.cout + co) * HW + yx;
+            float v = acc[i][j];
+            if ((pc.flags & 8) != 0) {
+                outp[int(gl_WorkGroupID.z) * NP * pc.cout + o] = v;
+                continue;
+            }
+            if (epi == 1) {
+                v *= aux[b * pc.cout + co];
+                v = v / (1.0 + exp(-v)) * SILU_SCALE;
+            } else if (epi == 2) {
+                v = aux[o] * pc.wa + v * pc.wb;
+                if (pc.clipv > 0.0) v = clamp(v, -pc.clipv, pc.clipv);
+            }
+            outp[o] = v;
+        }
+    }
+}

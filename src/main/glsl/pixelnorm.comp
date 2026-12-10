@@ -1,0 +1,23 @@
+#version 450
+// out = x / (1e-4 + ||x||_channels / sqrt(C)), per pixel.
+layout(local_size_x = 256) in;
+
+layout(std430, binding = 0) readonly buffer BufA { float inA[]; };
+layout(std430, binding = 3) writeonly buffer BufO { float outp[]; };
+
+layout(push_constant) uniform PC { int N; int C; int HW; } pc;
+
+void main() {
+    int idx = int(gl_GlobalInvocationID.x);
+    if (idx >= pc.N * pc.HW) return;
+    int b = idx / pc.HW;
+    int p = idx - b * pc.HW;
+    int base = b * pc.C * pc.HW + p;
+    float ss = 0.0;
+    for (int c = 0; c < pc.C; c++) {
+        float v = inA[base + c * pc.HW];
+        ss += v * v;
+    }
+    float inv = 1.0 / (1e-4 + sqrt(ss) * sqrt(1.0 / float(pc.C)));
+    for (int c = 0; c < pc.C; c++) outp[base + c * pc.HW] = inA[base + c * pc.HW] * inv;
+}

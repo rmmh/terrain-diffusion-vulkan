@@ -1,0 +1,89 @@
+package com.github.xandergos.terraindiffusionmc.pipeline;
+
+import com.github.xandergos.terraindiffusionmc.config.TerrainDiffusionConfig;
+import com.github.xandergos.terraindiffusionmc.nn.Ops;
+import com.github.xandergos.terraindiffusionmc.nn.UNet;
+import com.github.xandergos.terraindiffusionmc.nn.cpu.CpuOps;
+import com.github.xandergos.terraindiffusionmc.nn.vk.VulkanOps;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+/**
+ * Process-wide neural network backend: Vulkan compute when available, otherwise the pure-Java CPU backend.
+ * All access is serialized; in practice inference runs on the single terrain-diffusion inference thread.
+ */
+public final class InferenceBackend {
+    private static final Logger LOG = LoggerFactory.getLogger(InferenceBackend.class);
+
+    private static Ops ops;
+    private static String description = "not initialized";
+
+    private InferenceBackend() {
+    }
+
+    private static Ops ops() {
+        if (ops == null) init();
+        return ops;
+    }
+
+    private static void init() {
+        String device = TerrainDiffusionConfig.inferenceDevice();
+        if (!device.equals("cpu")) {
+            try {
+                VulkanOps.ConvPath path = VulkanOps.parsePath(TerrainDiffusionConfig.vulkanConvPath());
+                VulkanOps v = VulkanOps.create(TerrainDiffusionConfig.vulkanDevice(), path);
+                ops = v;
+                description = "Vulkan: " + v.deviceName() + ", " + v.convPath();
+            } catch (Throwable t) {
+                if (device.equals("vulkan")) {
+                    throw new IllegalStateException("inference.device=vulkan but Vulkan is unavailable: " + t
+                            + ". Update your GPU driver, or set inference.device=auto to fall back to the CPU.", t);
+                }
+                LOG.warn("Vulkan unavailable ({}); falling back to CPU inference. Terrain generation will be much slower.",
+                        t.toString());
+            }
+        }
+        if (ops == null) {
+            int threads = TerrainDiffusionConfig.cpuThreads();
+            ops = new CpuOps(threads);
+            description = "CPU, " + threads + " threads";
+        }
+        LOG.info("Terrain diffusion inference backend: {}", description);
+    }
+
+    /** Human-readable backend description for logs, e.g. "Vulkan: NVIDIA GeForce RTX 5070 Ti, NV2". */
+    public static synchronized String describe() {
+        return description;
+    }
+
+    /**
+     * Prepares a freshly loaded model: GPU backends upload its weights now (and the host copies are
+     * dropped to save heap), so the first terrain request doesn't pay for it.
+     */
+    public static synchronized void prepare(UNet model) {
+        Ops o = ops();
+        if (o instanceof VulkanOps v) {
+            v.prepare(model);
+            model.releaseHostWeights();
+        } else if (o instanceof CpuOps c) {
+            c.prepare(model);
+        }
+    }
+
+    public static synchronized float[] forward(UNet model, float[] x, int n, int h, int w,
+                                               float[] noiseLabels, float[][] conds) {
+        return model.forward(ops(), x, n, h, w, noiseLabels, conds);
+    }
+
+    public static synchronized void close() {
+        if (ops instanceof AutoCloseable c) {
+            try {
+                c.close();
+            } catch (Exception e) {
+                LOG.warn("Error closing inference backend: {}", e.toString());
+            }
+        }
+        ops = null;
+        description = "not initialized";
+    }
+}

@@ -1,0 +1,36 @@
+#version 450
+// Sums split-K partial results ([splits][N][cout][H*W], fp16) in fp32 and applies the fused conv epilogue -> fp16.
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+layout(local_size_x = 256) in;
+
+layout(std430, binding = 0) readonly buffer BufP { float16_t partial[]; };
+layout(std430, binding = 3) writeonly buffer BufO { float16_t outp[]; };
+layout(std430, binding = 4) readonly buffer BufX { float16_t aux[]; };
+
+layout(push_constant) uniform PC {
+    int N; int H; int W; int cA; int cB; int cout; int k; int flags;
+    float sA; float sB; float wa; float wb; float clipv;
+    int kSplit;
+} pc;
+
+const float SILU_SCALE = 1.0 / 0.596;
+
+void main() {
+    int o = int(gl_GlobalInvocationID.x);
+    int HW = pc.H * pc.W;
+    int total = pc.N * pc.cout * HW;
+    if (o >= total) return;
+    float v = 0.0;
+    for (int s = 0; s < pc.kSplit; s++) v += float(partial[s * total + o]);
+    int epi = (pc.flags >> 1) & 3;
+    if (epi == 1) {
+        int bc = o / HW;
+        v *= float(aux[bc]);
+        v = v / (1.0 + exp(-v)) * SILU_SCALE;
+    } else if (epi == 2) {
+        v = float(aux[o]) * pc.wa + v * pc.wb;
+        if (pc.clipv > 0.0) v = clamp(v, -pc.clipv, pc.clipv);
+    }
+    outp[o] = float16_t(v);
+}

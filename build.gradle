@@ -7,24 +7,27 @@ import groovy.json.JsonOutput
 import groovy.json.JsonSlurper
 import java.security.MessageDigest
 
-def useCuda = project.hasProperty('useCuda') && project.property('useCuda').toString().toLowerCase() == 'true'
-def useDml = project.hasProperty('useDml') && project.property('useDml').toString().toLowerCase() == 'true'
-def useCpu = project.hasProperty('useCpu') && project.property('useCpu').toString().toLowerCase() == 'true'
 def withSourcesJar = project.hasProperty('withSourcesJar') && project.property('withSourcesJar').toString().toLowerCase() == 'true'
 
-if ([useCuda, useDml, useCpu].count { it } > 1) {
-    throw new GradleException("Only one of -PuseCuda, -PuseDml, or -PuseCpu may be specified at a time.")
-}
-if (!useDml && !useCpu && !useCuda) useDml = true
-
-println "Build variant: ${useCuda ? 'CUDA' : useDml ? 'DirectML (Windows)' : 'CPU'}"
-def modelRepositorySlug = 'xandergos/terrain-diffusion-30m-onnx'
-def modelRepositoryRevision = 'ad2df557eca5645f588766101cf3bc3682455c3e'
 def generatedManifestDirectory = layout.buildDirectory.dir('generated/model-assets').get().asFile
 def generatedManifestFile = new File(generatedManifestDirectory, 'model-assets-manifest.json')
 
-def buildVariant = useCuda ? 'cuda' : useDml ? 'windows' : 'cpu'
-version = "${project.mod_version}-${buildVariant}+${project.minecraft_version}"
+// Model assets the mod downloads at first launch: local file name -> [repo, revision, path in repo].
+// Repos/revisions come from gradle.properties (nn_model_* and pipeline_data_*).
+def modelRepo = project.nn_model_repo
+def modelRevision = project.nn_model_revision
+def modelAssets = [
+        'coarse_model.config.json'  : [modelRepo, modelRevision, 'coarse_model/config.json'],
+        'coarse_model.safetensors'  : [modelRepo, modelRevision, 'coarse_model/diffusion_pytorch_model.safetensors'],
+        'base_model.config.json'    : [modelRepo, modelRevision, 'base_model/config.json'],
+        'base_model.safetensors'    : [modelRepo, modelRevision, 'base_model/diffusion_pytorch_model.safetensors'],
+        'decoder_model.config.json' : [modelRepo, modelRevision, 'decoder_model/config.json'],
+        'decoder_model.safetensors' : [modelRepo, modelRevision, 'decoder_model/diffusion_pytorch_model.safetensors'],
+        'world_pipeline_config.json': [modelRepo, modelRevision, 'config.json'],
+        'pipeline_data.json'        : [project.pipeline_data_repo, project.pipeline_data_revision, 'pipeline_data.json'],
+]
+
+version = "${project.mod_version}+${project.minecraft_version}"
 group = project.maven_group
 
 base {
@@ -35,7 +38,7 @@ loom {
     splitEnvironmentSourceSets()
 
     mods {
-        "terrain-diffusion-mc" {
+        "terrain-diffusion-vulkan" {
             sourceSet sourceSets.main
             sourceSet sourceSets.client
         }
@@ -54,13 +57,19 @@ fabricApi {
     }
 }
 
+sourceSets {
+    // ONNX Runtime comparison tools; not part of the mod jar.
+    verify {
+        java.srcDir 'src/verify/java'
+    }
+}
+
 repositories {
     // Add repositories to retrieve artifacts from in here.
     // You should only use this when depending on other mods because
     // Loom adds the essential maven repositories to download Minecraft and libraries from automatically.
     // See https://docs.gradle.org/current/userguide/declaring_repositories.html
     // for more information about repositories.
-    flatDir { dirs 'libs'}
 }
 
 dependencies {
@@ -71,24 +80,39 @@ dependencies {
 
     modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
 
-    if (useCuda) {
-        implementation "com.microsoft.onnxruntime:onnxruntime_gpu:1.20.0"
-        include "com.microsoft.onnxruntime:onnxruntime_gpu:1.20.0"
-    } else if (useCpu) {
-        implementation "com.microsoft.onnxruntime:onnxruntime:1.20.0"
-        include "com.microsoft.onnxruntime:onnxruntime:1.20.0"
-    } else if (useDml) {
-        implementation 'com.microsoft.onnxruntime:onnxruntime-dml:1.0'
-        include 'com.microsoft.onnxruntime:onnxruntime-dml:1.0'
+    // Verification tooling only (never shipped): ONNX Runtime baseline benchmarks.
+    verifyImplementation "com.microsoft.onnxruntime:onnxruntime_gpu:1.32.0"
+}
+
+// Compiles src/main/glsl/*.comp to SPIR-V (requires glslc from shaderc / the Vulkan SDK on PATH).
+def generatedShaderDirectory = layout.buildDirectory.dir('generated/shaders').get().asFile
+tasks.register('compileShaders') {
+    def srcDir = file('src/main/glsl')
+    inputs.dir(srcDir)
+    outputs.dir(generatedShaderDirectory)
+    doLast {
+        def outDir = new File(generatedShaderDirectory, 'terrain-diffusion-mc/shaders')
+        outDir.deleteDir()
+        outDir.mkdirs()
+        srcDir.listFiles().findAll { it.name.endsWith('.comp') }.each { src ->
+            def out = new File(outDir, src.name.replace('.comp', '.spv'))
+            // Cooperative-matrix kernels need SPIR-V 1.6 / Vulkan 1.3; everything else targets Vulkan 1.1.
+            def env = src.name.startsWith('conv_cm_') ? 'vulkan1.3' : 'vulkan1.1'
+            def proc = ['glslc', "--target-env=${env}", '-O', src.absolutePath, '-o', out.absolutePath].execute()
+            def err = new StringBuilder()
+            proc.consumeProcessErrorStream(err)
+            if (proc.waitFor() != 0) throw new GradleException("glslc failed for ${src.name}:\n${err}")
+        }
     }
 }
+sourceSets.main.resources.srcDir(generatedShaderDirectory)
 
 processResources {
     dependsOn 'generateModelAssetManifest'
+    dependsOn 'compileShaders'
     inputs.property "version", project.version
     inputs.property "minecraft_version", project.minecraft_version
     inputs.property "loader_version", project.loader_version
-    inputs.property "build_variant", buildVariant
     filteringCharset "UTF-8"
     from(generatedManifestFile) {
         into ''
@@ -98,9 +122,6 @@ processResources {
         expand "version": project.version,
                 "minecraft_version": project.minecraft_version,
                 "loader_version": project.loader_version
-    }
-    filesMatching("build-variant.properties") {
-        expand "build_variant": buildVariant
     }
 }
 
@@ -159,6 +180,18 @@ publishing {
     }
 }
 
+// Validates/benchmarks the native inference backends against reference outputs.
+// ./gradlew nnTest -PnnArgs="<modelsDir> <refDir> cpu|vulkan[-nv2|-khr|-f32] [cases...] [--iters N]"
+tasks.register('nnTest', JavaExec) {
+    dependsOn compileJava
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'com.github.xandergos.terraindiffusionmc.nn.NnSelfTest'
+    jvmArgs '-Xmx8g'
+    args((project.findProperty('nnArgs') ?: '').toString().split(' ').findAll { it })
+    // Forward -Pterraindiffusion.vulkan.*=... as system properties (e.g. -Pterraindiffusion.vulkan.profile=true).
+    project.properties.findAll { it.key.toString().startsWith('terraindiffusion.') }.each { k, v -> systemProperty k, v }
+}
+
 task pipelineTest(type: JavaExec, dependsOn: compileJava) {
     classpath = sourceSets.main.runtimeClasspath
     mainClass = 'com.github.xandergos.terraindiffusionmc.pipeline.PipelineTest'
@@ -166,70 +199,48 @@ task pipelineTest(type: JavaExec, dependsOn: compileJava) {
 }
 
 tasks.register('generateModelAssetManifest') {
-    inputs.property('modelRepositorySlug', modelRepositorySlug)
-    inputs.property('modelRepositoryRevision', modelRepositoryRevision)
+    inputs.property('modelAssets', modelAssets.toString())
     outputs.file(generatedManifestFile)
 
     doLast {
         generatedManifestDirectory.mkdirs()
-
-        String apiUrl = "https://huggingface.co/api/models/${modelRepositorySlug}/revision/${modelRepositoryRevision}?blobs=true"
-        Map modelInfo = new JsonSlurper().parseText(new URL(apiUrl).getText('UTF-8')) as Map
-        List siblings = modelInfo.siblings as List
-
-        List<String> requiredFiles = [
-                'base_model.onnx',
-                'coarse_model.onnx',
-                'decoder_model.onnx',
-                'pipeline_data.json',
-                'world_pipeline_config.json'
-        ]
-
+        Map<String, List> siblingsBySource = [:]
         Map<String, Object> assetEntries = [:]
-        for (String requiredFileName : requiredFiles) {
-            Map siblingEntry = siblings.find { it.rfilename == requiredFileName } as Map
-            if (siblingEntry == null) {
-                throw new GradleException("Required model asset missing from HF commit ${modelRepositoryRevision}: ${requiredFileName}")
+        modelAssets.each { String localName, List source ->
+            def (String repo, String revision, String remotePath) = source
+            String sourceKey = "${repo}@${revision}"
+            if (!siblingsBySource.containsKey(sourceKey)) {
+                String apiUrl = "https://huggingface.co/api/models/${repo}/revision/${revision}?blobs=true"
+                Map info = new JsonSlurper().parseText(new URL(apiUrl).getText('UTF-8')) as Map
+                siblingsBySource[sourceKey] = info.siblings as List
             }
-
-            String resolveUrl = "https://huggingface.co/${modelRepositorySlug}/resolve/${modelRepositoryRevision}/${requiredFileName}?download=true"
-            long expectedSizeBytes = ((Number) siblingEntry.size).longValue()
-            String expectedSha256
-            if (siblingEntry.lfs instanceof Map && siblingEntry.lfs.sha256 != null) {
-                expectedSha256 = siblingEntry.lfs.sha256 as String
+            Map sibling = siblingsBySource[sourceKey].find { it.rfilename == remotePath } as Map
+            if (sibling == null) {
+                throw new GradleException("Model asset ${remotePath} missing from HF ${sourceKey}")
+            }
+            String url = "https://huggingface.co/${repo}/resolve/${revision}/${remotePath}?download=true"
+            String sha256
+            if (sibling.lfs instanceof Map && sibling.lfs.sha256 != null) {
+                sha256 = sibling.lfs.sha256 as String
             } else {
-                byte[] remoteFileBytes = new URL(resolveUrl).bytes
-                expectedSha256 = sha256Hex(remoteFileBytes)
+                sha256 = sha256Hex(new URL(url).bytes)
             }
-
-            assetEntries[requiredFileName] = [
-                    sha256: expectedSha256,
-                    sizeBytes: expectedSizeBytes,
-                    url: resolveUrl
-            ]
+            assetEntries[localName] = [sha256: sha256, sizeBytes: ((Number) sibling.size).longValue(), url: url]
         }
-
         Map<String, Object> manifestPayload = [
-                repositorySlug: modelRepositorySlug,
-                revision: modelRepositoryRevision,
-                assets: assetEntries
+                repositorySlug: modelRepo,
+                revision      : modelRevision,
+                assets        : assetEntries
         ]
         generatedManifestFile.text = JsonOutput.prettyPrint(JsonOutput.toJson(manifestPayload))
     }
 }
 
-def isWindows = System.getProperty('os.name').toLowerCase().startsWith('windows')
-def gradlewExecutable = rootProject.file(isWindows ? 'gradlew.bat' : 'gradlew').absolutePath
-
-['Cuda', 'Dml', 'Cpu'].each { variant ->
-    tasks.register("build${variant}", Exec) {
-        workingDir rootProject.projectDir
-        commandLine gradlewExecutable, 'build', "-Puse${variant}=true"
-    }
-}
-
-tasks.register('buildAll') {
-    dependsOn 'buildCuda', 'buildDml', 'buildCpu'
+tasks.register('ortBench', JavaExec) {
+    description = 'Benchmarks ONNX Runtime CUDA on the pipeline shapes (verification only): -PortArgs=<onnx model dir>'
+    classpath = sourceSets.verify.runtimeClasspath
+    mainClass = 'com.github.xandergos.terraindiffusionmc.verify.OrtCudaBench'
+    args((project.findProperty('ortArgs') ?: '').toString().split(' ').findAll { it })
 }
 
 String sha256Hex(byte[] fileBytes) {

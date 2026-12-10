@@ -1,0 +1,47 @@
+package com.github.xandergos.terraindiffusionmc.pipeline;
+
+import com.github.xandergos.terraindiffusionmc.nn.UNet;
+
+import java.io.IOException;
+import java.nio.file.Path;
+
+/** One of the pipeline's diffusion models, run on the shared {@link InferenceBackend}. */
+public final class NnModel {
+    private final UNet net;
+
+    /** Loads {@code <name>_model.config.json} and {@code <name>_model.safetensors} from the model directory. */
+    public NnModel(String name) {
+        long start = System.currentTimeMillis();
+        try {
+            this.net = UNet.load(name,
+                    ModelAssetManager.resolveAssetPath(name + "_model.config.json"),
+                    ModelAssetManager.resolveAssetPath(name + "_model.safetensors"));
+        } catch (IOException e) {
+            throw new IllegalStateException("Failed to load model '" + name + "'", e);
+        }
+        InferenceBackend.prepare(net);
+        org.slf4j.LoggerFactory.getLogger(NnModel.class)
+                .info("Model '{}' ready in {} ms", name, System.currentTimeMillis() - start);
+    }
+
+    /**
+     * Runs the model.
+     *
+     * @param x           input, {@code xShape = [n, c, h, w]}
+     * @param noiseLabels length n
+     * @param condInputs  conditional inputs: [n] for float conditions, [n * dim] for tensor conditions; may be null
+     * @param condShapes  shapes of condInputs (only checked for consistency)
+     */
+    public float[] runModel(float[] x, long[] xShape, float[] noiseLabels, float[][] condInputs, long[][] condShapes) {
+        int n = (int) xShape[0];
+        if (condInputs != null && condShapes != null) {
+            for (int i = 0; i < condInputs.length; i++) {
+                long size = 1;
+                for (long d : condShapes[i]) size *= d;
+                if (size != condInputs[i].length) throw new IllegalArgumentException("cond_" + i + " shape mismatch");
+            }
+        }
+        return InferenceBackend.forward(net, x, n, (int) xShape[2], (int) xShape[3], noiseLabels,
+                condInputs == null ? new float[0][] : condInputs);
+    }
+}

@@ -64,9 +64,9 @@ public final class WorldPipeline implements AutoCloseable {
         HISTOGRAM_RAW = configuredHistogramRaw != null ? configuredHistogramRaw : new float[]{0f, 0f, 0f, 0f, 0f};
     }
 
-    private final OnnxModel coarseModel;
-    private final OnnxModel baseModel;
-    private final OnnxModel decoderModel;
+    private final NnModel coarseModel;
+    private final NnModel baseModel;
+    private final NnModel decoderModel;
     private final boolean ownModels;
     private volatile SyntheticMapFactory syntheticMapFactory;
     private volatile long seed;
@@ -96,9 +96,9 @@ public final class WorldPipeline implements AutoCloseable {
     public WorldPipeline(long seed) {
         this.seed = seed & 0xFFFFFFFFFFFFFFFFL;
         ModelAssetManager.ensureAssetsReady();
-        this.coarseModel = new OnnxModel(ModelAssetManager.resolveAssetPath("coarse_model.onnx"), "coarse");
-        this.baseModel = new OnnxModel(ModelAssetManager.resolveAssetPath("base_model.onnx"), "base");
-        this.decoderModel = new OnnxModel(ModelAssetManager.resolveAssetPath("decoder_model.onnx"), "decoder");
+        this.coarseModel = new NnModel("coarse");
+        this.baseModel = new NnModel("base");
+        this.decoderModel = new NnModel("decoder");
         this.ownModels = true;
         this.syntheticMapFactory = new SyntheticMapFactory(this.seed);
         this.tileStore = new MemoryTileStore();
@@ -653,9 +653,7 @@ public final class WorldPipeline implements AutoCloseable {
     @Override
     public void close() {
         if (ownModels) {
-            coarseModel.close();
-            baseModel.close();
-            decoderModel.close();
+            InferenceBackend.close();
         }
     }
 }

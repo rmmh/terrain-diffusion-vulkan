@@ -205,7 +205,7 @@ public final class LocalTerrainProvider {
             int regionHeight = i2 - i1;
             LOG.info(
                     "Terrain Diffusion ({}) finished generating region {}x{} ({} newly computed windows)",
-                    OnnxModel.getResolvedInferenceProvider(), regionWidth, regionHeight, newlyComputedWindowCount);
+                    InferenceBackend.describe(), regionWidth, regionHeight, newlyComputedWindowCount);
             CACHE.put(key, new CacheEntry(data, new AtomicLong(CACHE_CLOCK.incrementAndGet())));
             evictLruTo(MAX_CACHE_SIZE);
             PENDING.remove(key);
@@ -218,7 +218,7 @@ public final class LocalTerrainProvider {
             int regionHeight = i2 - i1;
             LOG.info(
                     "Terrain Diffusion ({}) uncached region requested: ({}, {})-({}, {}) size {}x{}",
-                    OnnxModel.getResolvedInferenceProvider(), j1, i1, j2, i2, regionWidth, regionHeight);
+                    InferenceBackend.describe(), j1, i1, j2, i2, regionWidth, regionHeight);
             INFERENCE_EXECUTOR.submit(toRun);
         }
         try {

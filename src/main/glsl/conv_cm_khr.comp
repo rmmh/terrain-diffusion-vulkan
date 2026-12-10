@@ -1,0 +1,118 @@
+#version 450
+// Fused implicit-GEMM convolution on tensor cores via VK_KHR_cooperative_matrix (subgroup scope).
+// Generic fallback path (when cout % BM != 0, K % BK != 0, or H*W % BN != 0); stages A and B in
+// shared memory and spills the accumulator to Cs for the epilogue.
+// See conv_cm_khr_direct.comp for the fast path used by >95% of layers.
+#extension GL_EXT_control_flow_attributes : enable
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_KHR_shader_subgroup_basic : require
+
+layout(local_size_x_id = 0) in;
+layout(constant_id = 0) const uint WG_SIZE = 256;
+layout(constant_id = 1) const uint SG_SIZE = 32;  // LARGEST subgroup size the pipeline may run with
+layout(constant_id = 2) const uint TM = 16;
+layout(constant_id = 3) const uint TN = 16;
+layout(constant_id = 4) const uint TK = 16;
+layout(constant_id = 5) const uint BM = 64;
+layout(constant_id = 6) const uint BN = 64;
+layout(constant_id = 7) const uint BK = 32;
+
+const uint BS_STRIDE = BN + 8;
+const uint NUM_SG = WG_SIZE / SG_SIZE;
+const uint TILES_N = BN / TN;
+const uint TILES = (BM / TM) * TILES_N;
+const uint TPS = (TILES + NUM_SG - 1) / NUM_SG;
+
+layout(std430, binding = 0) readonly buffer BufA { float16_t inA[]; };
+layout(std430, binding = 1) readonly buffer BufB { float16_t inB[]; };
+layout(std430, binding = 2) readonly buffer BufW { float16_t wt[]; };
+layout(std430, binding = 3) writeonly buffer BufO { float16_t outp[]; };
+layout(std430, binding = 4) readonly buffer BufX { float16_t aux[]; };
+
+layout(push_constant) uniform PC {
+    int N; int H; int W; int cA; int cB; int cout; int k; int flags;
+    float sA; float sB; float wa; float wb; float clipv;
+    int kSplit;
+} pc;
+
+shared float16_t As[BK * BM];             // element (m, k) at k*BM + m (column-major M x K)
+shared float16_t Bs[2][BK * BS_STRIDE];   // double-buffered (k, n) at k*BS_STRIDE + n
+shared float Cs[BM * BN];                 // epilogue spill
+
+#include "conv_common.glsl"
+
+void main() {
+    uint tid = gl_LocalInvocationID.x;
+    uint sg = gl_SubgroupID;
+    uint nsg = gl_NumSubgroups;
+    int n0 = int(gl_WorkGroupID.x * BN);
+    int m0 = int(gl_WorkGroupID.y * BM);
+    int HW = pc.H * pc.W;
+    int NP = pc.N * HW;
+    int cin = pc.cA + pc.cB;
+    int K = cin * pc.k * pc.k;
+    PixelCoord px = decodePixel(n0 + int(tid % BN), HW);
+
+    coopmat<float, gl_ScopeSubgroup, TM, TN, gl_MatrixUseAccumulator> acc[TPS];
+    [[unroll]] for (uint t = 0; t < TPS; t++) acc[t] = coopmat<float, gl_ScopeSubgroup, TM, TN, gl_MatrixUseAccumulator>(0.0);
+
+    int kBegin, kEnd;
+    kRange(K, kBegin, kEnd);
+    for (int k0 = kBegin; k0 < kEnd; k0 += int(BK)) {
+        for (uint e = tid; e < BK * BM; e += WG_SIZE) {
+            uint kk = e / BM, mm = e % BM;
+            int kidx = k0 + int(kk), co = m0 + int(mm);
+            As[e] = (kidx < K && co < pc.cout) ? wt[kidx * pc.cout + co] : float16_t(0.0);
+        }
+        stageB(0u, k0, tid, px, HW, cin, K);
+        barrier();
+        [[unroll]] for (uint kk = 0; kk < BK; kk += TK) {
+            if ((nsg % TILES_N) == 0) {
+                uint tn = sg % TILES_N;
+                coopmat<float16_t, gl_ScopeSubgroup, TK, TN, gl_MatrixUseB> bm;
+                coopMatLoad(bm, Bs[0], kk * BS_STRIDE + tn * TN, BS_STRIDE, gl_CooperativeMatrixLayoutRowMajor);
+                [[unroll]] for (uint t = 0; t < TPS; t++) {
+                    uint tile = t * nsg + sg;
+                    if (tile < TILES) {
+                        uint tm = tile / TILES_N;
+                        coopmat<float16_t, gl_ScopeSubgroup, TM, TK, gl_MatrixUseA> a;
+                        coopMatLoad(a, As, kk * BM + tm * TM, BM, gl_CooperativeMatrixLayoutColumnMajor);
+                        acc[t] = coopMatMulAdd(a, bm, acc[t]);
+                    }
+                }
+            } else {
+                [[unroll]] for (uint t = 0; t < TPS; t++) {
+                    uint tile = t * nsg + sg;
+                    if (tile < TILES) {
+                        uint tm = tile / TILES_N, tn = tile % TILES_N;
+                        coopmat<float16_t, gl_ScopeSubgroup, TM, TK, gl_MatrixUseA> a;
+                        coopmat<float16_t, gl_ScopeSubgroup, TK, TN, gl_MatrixUseB> bm;
+                        coopMatLoad(a, As, kk * BM + tm * TM, BM, gl_CooperativeMatrixLayoutColumnMajor);
+                        coopMatLoad(bm, Bs[0], kk * BS_STRIDE + tn * TN, BS_STRIDE, gl_CooperativeMatrixLayoutRowMajor);
+                        acc[t] = coopMatMulAdd(a, bm, acc[t]);
+                    }
+                }
+            }
+        }
+        barrier();
+    }
+
+    [[unroll]] for (uint t = 0; t < TPS; t++) {
+        uint tile = t * nsg + sg;
+        if (tile < TILES) {
+            uint tm = tile / TILES_N, tn = tile % TILES_N;
+            coopMatStore(acc[t], Cs, tm * TM * BN + tn * TN, BN, gl_CooperativeMatrixLayoutRowMajor);
+        }
+    }
+    barrier();
+
+    for (uint e = tid; e < BM * BN; e += WG_SIZE) {
+        int co = m0 + int(e / BN);
+        int p = n0 + int(e % BN);
+        if (co < pc.cout && p < NP) storeOutput(co, p, HW, Cs[e]);
+    }
+}

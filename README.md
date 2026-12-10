@@ -1,71 +1,79 @@
-# Terrain Diffusion Fabric Mod [[Modrinth]](https://modrinth.com/mod/terrain-diffusion)
+# Terrain Diffusion (Vulkan) Fabric Mod
+
+A version of the [Terrain Diffusion mod](https://github.com/xandergos/terrain-diffusion-mc)
+([Modrinth](https://modrinth.com/mod/terrain-diffusion)) that runs its neural networks through Vulkan compute
+instead of ONNX Runtime. It is a separate mod (id `terrain-diffusion-vulkan`), but it keeps the original's Java
+package and data namespace (`terrain-diffusion-mc`), so don't install it together with the original mod.
 
 #### UPDATE: The research behind this mod has been accepted to SIGGRAPH 2026, the world's premier graphics conference! That means the research was officially peer reviewed and recognized as a significant contribution to the field. Enjoy the mod!
 
 This is a Minecraft Fabric mod integrating [Terrain Diffusion](https://github.com/xandergos/terrain-diffusion).
 
-## Which version should I use?
+## How it runs
 
-Three builds are available on the [Releases](https://github.com/xandergos/terrain-diffusion-mc/releases) page:
+There is a single build for every platform. Terrain Diffusion runs its neural networks on your GPU through
+**Vulkan compute shaders**. No CUDA, cuDNN, DirectML or ONNX Runtime install is needed, just a reasonably
+recent GPU driver.
 
-**The CPU build is slow unless you are on MacOS.**
+- **NVIDIA RTX:** uses tensor cores via `VK_NV_cooperative_matrix2`. On an RTX 5070 Ti this is as fast as or faster than the old CUDA build.
+- **AMD RDNA3+ / Intel Arc:** uses `VK_KHR_cooperative_matrix` (tensor/matrix cores).
+- **Any other Vulkan GPU:** uses a portable fp32 shader.
+- **No Vulkan:** falls back to a pure-Java CPU implementation, which works but is much slower.
 
-| Build                     | Supports                    | Setup required                          |
-|---------------------------| --------------------------- | --------------------------------------- |
-| **Windows** (recommended) | Windows with any modern GPU | None                                    |
-| **CUDA**                  | NVIDIA GPUs                 | [CUDA + cuDNN install](CUDA_INSTALL.md) |
-| **CPU**                   | Everything else             | None                                    |
+The log line `Terrain diffusion inference backend: ...` tells you which one is in use.
 
-> **Mac users:** the CPU build automatically uses CoreML for hardware acceleration on Apple Silicon. No extra setup is needed.
-
-Use the `-cuda` build only if you are on Linux, or have an NVIDIA GPU and prefer CUDA (may improve performance).
+> **macOS:** Vulkan support via MoltenVK is not wired up yet, so Macs currently use the CPU fallback.
 
 ## Requirements
 
 - Minecraft with [Fabric](https://fabricmc.net/) and the [Fabric API Mod](https://modrinth.com/mod/fabric-api) installed
-- Windows with a GPU OR Linux with an NVIDIA GPU is strongly recommended. CPU inference works but is very slow.
-- VRAM (GPU RAM) needed: 1.5GB
-- RAM needed: 2.5GB (May need to increase Minecraft's RAM allocation)
+- Java 21 or newer
+- A GPU with a Vulkan 1.1+ driver is strongly recommended. CPU inference works but is very slow.
+- VRAM (GPU RAM) needed: about 1 GB
+- RAM: models are uploaded to the GPU and not kept in Java memory. The CPU fallback needs about 1.5 GB extra.
 
 ## Usage
 
-**If using CUDA build:** First see [CUDA_INSTALL.md](CUDA_INSTALL.md).
-
 1. Download the mod jar from [Releases](https://github.com/xandergos/terrain-diffusion-mc/releases) for your Minecraft version and place it in your Minecraft `mods/` folder. Make sure the Minecraft version matches.
-2. Launch Minecraft, at least once online to download the models (~2.5GB).
+2. Launch Minecraft, at least once online to download the models (~1.1 GB).
 3. Create a world, and select the **Terrain Diffusion** world type. Click **Customize** to set the `World Scale` (see [Per-world settings](#per-world-settings) below).
 4. The mod will search for a land spawn point near the world origin automatically. If the area around (0, 0) is entirely ocean, it may take a moment to find land. Use `/td-explore` (see below) to scout the world further.
 
 ## Exploring the World
 
-The mod includes a built-in terrain explorer web UI. Run the `/td-explore` command in-game; it will print a clickable link (e.g. `http://localhost:19801`) that opens an interactive map in your browser. Click the map on the left to open a "detailed view". Click the detailed view to get coordinates in the bottom left. You can also filter for certain climates.
+The mod includes a built-in terrain explorer web UI. Run the `/td-explore` command in-game; it will print a clickable link (e.g. `http://localhost:19802`) that opens an interactive map in your browser. Click the map on the left to open a "detailed view". Click the detailed view to get coordinates in the bottom left. You can also filter for certain climates.
 
 Use the explorer to scout continents, mountains, islands, and other interesting terrain before venturing out in Minecraft.
 
 ## Configuration
 
-Edit `config/terrain-diffusion-mc.properties` (created automatically on first launch):
+Edit `config/terrain-diffusion-vulkan.properties` (created automatically on first launch):
 
 ```
-# Terrain Diffusion MC configuration
+# Terrain Diffusion Vulkan configuration
 
-# Inference device: "cpu", "gpu", or "auto" (try GPU first then fall back to CPU).
-# "gpu" uses DirectML on the -windows build, or CUDA on the -cuda build.
-# GPU builds default to "gpu" so startup fails loudly if no GPU is detected.
-# CPU build defaults to "auto": uses CoreML on macOS, otherwise CPU.
-inference.device=gpu
+# Inference device:
+#   auto   - use the GPU through Vulkan, falling back to the CPU if Vulkan is unavailable (default)
+#   vulkan - use the GPU through Vulkan; fail with an error instead of falling back to the CPU
+#   cpu    - always use the CPU (much slower)
+inference.device=auto
 
-# Offload inactive models from VRAM between pipeline stages.
-# Keeps peak VRAM to ~1.5-2 GB. Set to false if you have ~2.5+ GB free for slightly
-# faster generation.
-inference.offload_models=true
+# Optional: part of the Vulkan device name to use when you have several GPUs (e.g. nvidia, radeon, intel).
+inference.vulkan_device=
 
-# Validate SHA-256 for pre-existing files in .minecraft/terrain-diffusion-models.
+# Vulkan convolution kernel: auto (fastest supported), nv2 (NVIDIA cooperative matrix 2),
+# khr (cooperative matrix, e.g. AMD RDNA3+ / Intel Arc), f32 (works on any Vulkan GPU).
+inference.vulkan_conv=auto
+
+# CPU inference threads (0 = half of the logical cores).
+inference.cpu_threads=0
+
+# Validate SHA-256 for pre-existing files in .minecraft/terrain-diffusion-vulkan-models.
 # Set to false if you want to provide custom models/config files without hash checks.
 validate_model=true
 
 # Port for the local terrain explorer web UI (/td-explore).
-explorer.port=19801
+explorer.port=19802
 
 # Spawn search: coarse-pixel region sizes for finding a land spawn near (0, 0).
 # Starts at initial_size x initial_size and expands by 8 each step up to max_size x max_size.
@@ -89,70 +97,46 @@ This value is saved with the world save and affects:
 
 ## Common Issues
 
-**A dynamic link library (DLL) initialization routine failed**
+**Log says `Vulkan unavailable ... falling back to CPU inference`**
 
-This can happen for some older Java versions. Please update to the most recent version of Java 21 or higher. The [latest Microsoft OpenJDK 21](https://learn.microsoft.com/en-us/java/openjdk/download) version is known to work.
-
-**LoadLibrary failed with error 126** *(CUDA build only)*
-
-This is typically due to an improper CUDA or cuDNN installation. See [CUDA_INSTALL.md](CUDA_INSTALL.md) for troubleshooting steps.
+The mod could not create a Vulkan device. Update your GPU driver (Vulkan ships with current NVIDIA, AMD and
+Intel drivers on Windows and Linux; on Linux make sure the Vulkan ICD for your GPU is installed, e.g.
+`vulkan-radeon`/`vulkan-intel` for Mesa). Set `inference.device=vulkan` to turn this into a hard error that
+shows the underlying cause.
 
 **java.lang.IllegalStateException: Failed to load terrain-diffusion models**
 
-This typically indicates an "out of memory" error (the logs should show this as well).
-Terrain Diffusion's models take up about 2.5GB of RAM, so make sure to allocate enough RAM to account for this.
+This typically indicates an "out of memory" error (the logs should show this as well). With the CPU
+fallback the models take about 1.5 GB of Java heap, so make sure to allocate enough RAM to account for this.
 
 **If your issue is still not resolved, please [raise it here](https://github.com/xandergos/terrain-diffusion-mc/issues/new).**
 
 ## Building from Source
 
-An internet connection is required during the build to fetch the pinned model manifest metadata from Hugging Face.
-
-The `-windows` build requires `libs/onnxruntime-dml.jar`, which is provided as part of the repo. See [Building onnxruntime with DirectML](#building-onnxruntime-with-directml) to build from source. 
-
-Build for Windows (DirectML):
-```
-./gradlew build -PuseDml=true
-```
-
-Build for CUDA:
-```
-./gradlew build -PuseCuda=true
-```
-
-Build for CPU (also handles macOS/CoreML automatically):
-```
-./gradlew build -PuseCpu=true
-```
-
-Build all:
-```
-./gradlew buildAll
-```
-
-### Building onnxruntime with DirectML
-
-**Requirements**
-
-- [Windows 10 SDK (10.0.17134.0)](https://developer.microsoft.com/en-us/windows/downloads/sdk-archive/index-legacy) — for Windows 10 version 1803 or newer
-- Visual Studio 2017 toolchain — install *Desktop development with C++* from the VS Installer
-- Visual Studio 2022 toolchain — same as above
-- Python 3.10+: [https://python.org/](https://python.org/)
-- CMake 3.28 or higher
-
-Keep both VS toolchains up to date. Full details at the [ONNX Runtime build docs](https://onnxruntime.ai/docs/build/inferencing.html) and the [DirectML EP requirements](https://onnxruntime.ai/docs/execution-providers/DirectML-ExecutionProvider.html#build).
-
-**Steps**
-
-Run all commands from the **Developer Command Prompt for VS 2022**.
+Requirements: JDK 21, and `glslc` on the `PATH` (from [shaderc](https://github.com/google/shaderc) or the
+[Vulkan SDK](https://vulkan.lunarg.com/); Arch: `shaderc`, Debian/Ubuntu: `glslc`) to compile the compute
+shaders in `src/main/glsl`. An internet connection is required during the build to fetch the pinned model
+manifest metadata from Hugging Face.
 
 ```
-git clone --recursive https://github.com/Microsoft/onnxruntime.git
-cd onnxruntime
-.\build.bat --config RelWithDebInfo --build_shared_lib --parallel --compile_no_warning_as_error --skip_submodule_sync --use_dml --build_java --build
+./gradlew build
 ```
 
-The built jar appears in `java/build/`. Rename it to `onnxruntime-dml.jar` and place it in `libs/` in this repository.
+The model repositories and revisions are pinned in `gradle.properties` (`nn_model_*`, `pipeline_data_*`).
+
+### Inference development
+
+The neural network code lives in `com.github.xandergos.terraindiffusionmc.nn` (model, CPU backend, Vulkan
+backend) and is independent of Minecraft. See [NN_OPT.md](NN_OPT.md) for the architecture, benchmarks and
+optimization notes. Useful tasks:
+
+- `./gradlew nnTest -PnnArgs="<models dir> <reference dir> cpu|vulkan[-nv2|-khr|-f32] [cases...]"`: validates the
+  backends against reference outputs produced by ONNX Runtime (`tools/nn/make_reference.py`) and times them.
+  Add `-Pterraindiffusion.vulkan.profile=true` for a per-kernel GPU profile.
+- `./gradlew ortBench -PortArgs=<onnx model dir>`: ONNX Runtime CUDA baseline (verification only; ONNX Runtime
+  is not part of the mod).
+- `tools/server_smoke_test.sh <server dir> <mod jar>`: end-to-end test on a Fabric dedicated server (under 1 minute).
+- `tools/nn/convert_fp16.py`: builds the fp16 model repository (about 540 MB instead of 1.1 GB).
 
 ## Note For Mod Developers
 

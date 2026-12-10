@@ -7,7 +7,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Holds the three ONNX models used by WorldPipeline. Loaded once at mod init
+ * Holds the three diffusion models used by WorldPipeline. Loaded once at mod init
  * and shared across pipeline instances. Load runs on a background thread so
  * the game thread is not blocked during startup.
  */
@@ -15,18 +15,14 @@ public final class PipelineModels implements AutoCloseable {
 
     private static final Logger LOG = LoggerFactory.getLogger(PipelineModels.class);
 
-    private static final String COARSE_FILE_NAME = "coarse_model.onnx";
-    private static final String BASE_FILE_NAME = "base_model.onnx";
-    private static final String DECODER_FILE_NAME = "decoder_model.onnx";
-
     private static volatile PipelineModels INSTANCE;
     private static volatile CountDownLatch loadDone;
     private static volatile boolean loadStarted;
     private static volatile Throwable loadFailure;
 
-    private final OnnxModel coarseModel;
-    private final OnnxModel baseModel;
-    private final OnnxModel decoderModel;
+    private final NnModel coarseModel;
+    private final NnModel baseModel;
+    private final NnModel decoderModel;
 
     /** Starts loading models on a background thread. Returns immediately. */
     public static synchronized void load() {
@@ -86,23 +82,21 @@ public final class PipelineModels implements AutoCloseable {
 
     private PipelineModels() {
         ModelAssetManager.ensureAssetsReady();
-        this.coarseModel = new OnnxModel(ModelAssetManager.resolveAssetPath(COARSE_FILE_NAME), "coarse");
-        this.baseModel = new OnnxModel(ModelAssetManager.resolveAssetPath(BASE_FILE_NAME), "base");
-        this.decoderModel = new OnnxModel(ModelAssetManager.resolveAssetPath(DECODER_FILE_NAME), "decoder");
+        this.coarseModel = new NnModel("coarse");
+        this.baseModel = new NnModel("base");
+        this.decoderModel = new NnModel("decoder");
     }
 
-    public OnnxModel getCoarseModel() { return coarseModel; }
-    public OnnxModel getBaseModel() { return baseModel; }
-    public OnnxModel getDecoderModel() { return decoderModel; }
+    public NnModel getCoarseModel() { return coarseModel; }
+    public NnModel getBaseModel() { return baseModel; }
+    public NnModel getDecoderModel() { return decoderModel; }
 
     @Override
     public synchronized void close() {
         if (INSTANCE != this) return;
         LOG.info("Closing terrain-diffusion ML models");
         try {
-            coarseModel.close();
-            baseModel.close();
-            decoderModel.close();
+            InferenceBackend.close();
         } finally {
             INSTANCE = null;
             loadStarted = false;

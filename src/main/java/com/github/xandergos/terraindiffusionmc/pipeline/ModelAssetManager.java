@@ -35,7 +35,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * Ensures model assets exist locally and match the expected SHA-256 hashes.
  *
  * <p>Assets are downloaded from a pinned Hugging Face commit into the game directory:
- * {@code .minecraft/terrain-diffusion-models}.
+ * {@code .minecraft/terrain-diffusion-vulkan-models}.
  */
 public final class ModelAssetManager {
     private static final Logger LOG = LoggerFactory.getLogger(ModelAssetManager.class);
@@ -43,7 +43,7 @@ public final class ModelAssetManager {
     private static final long PROGRESS_LOG_THRESHOLD_BYTES = 100L * 1024L * 1024L;
     private static final Path MODEL_DIRECTORY = FabricLoader.getInstance()
             .getGameDir()
-            .resolve("terrain-diffusion-models");
+            .resolve("terrain-diffusion-vulkan-models");
     private static final AtomicBoolean READY = new AtomicBoolean(false);
     private static final Gson GSON = new Gson();
     private static final Type MANIFEST_TYPE = new TypeToken<ModelAssetManifest>() {}.getType();

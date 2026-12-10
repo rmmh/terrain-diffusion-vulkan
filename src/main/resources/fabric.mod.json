@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
-  "id": "terrain-diffusion-mc",
+  "id": "terrain-diffusion-vulkan",
   "version": "${version}",
-  "name": "terrain-diffusion-mc",
-  "description": "Terrain Diffusion in Minecraft",
+  "name": "Terrain Diffusion (Vulkan)",
+  "description": "Terrain Diffusion in Minecraft, with neural network inference on the GPU through Vulkan compute (CPU fallback).",
   "authors": [],
   "contact": {},
   "license": "MIT",

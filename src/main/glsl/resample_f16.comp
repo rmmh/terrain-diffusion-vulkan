@@ -1,0 +1,23 @@
+#version 450
+// fp16 activation variant: mode 0: out = x[:, :, ::2, ::2];  mode 1: nearest 2x upsample.
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+layout(local_size_x = 256) in;
+
+layout(std430, binding = 0) readonly buffer BufA { float16_t inA[]; };
+layout(std430, binding = 3) writeonly buffer BufO { float16_t outp[]; };
+
+layout(push_constant) uniform PC { int NC; int Hin; int Win; int mode; } pc;
+
+void main() {
+    int idx = int(gl_GlobalInvocationID.x);
+    int Ho = pc.mode == 0 ? pc.Hin / 2 : pc.Hin * 2;
+    int Wo = pc.mode == 0 ? pc.Win / 2 : pc.Win * 2;
+    if (idx >= pc.NC * Ho * Wo) return;
+    int plane = idx / (Ho * Wo);
+    int r = idx - plane * Ho * Wo;
+    int y = r / Wo, x = r - y * Wo;
+    int sy = pc.mode == 0 ? 2 * y : y >> 1;
+    int sx = pc.mode == 0 ? 2 * x : x >> 1;
+    outp[idx] = inA[(plane * pc.Hin + sy) * pc.Win + sx];
+}

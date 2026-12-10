@@ -1,0 +1,25 @@
+#version 450
+// fp16 activation variant: out = x / (1e-4 + ||x||_channels / sqrt(C)), per pixel (accumulated in fp32).
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+layout(local_size_x = 256) in;
+
+layout(std430, binding = 0) readonly buffer BufA { float16_t inA[]; };
+layout(std430, binding = 3) writeonly buffer BufO { float16_t outp[]; };
+
+layout(push_constant) uniform PC { int N; int C; int HW; } pc;
+
+void main() {
+    int idx = int(gl_GlobalInvocationID.x);
+    if (idx >= pc.N * pc.HW) return;
+    int b = idx / pc.HW;
+    int p = idx - b * pc.HW;
+    int base = b * pc.C * pc.HW + p;
+    float ss = 0.0;
+    for (int c = 0; c < pc.C; c++) {
+        float v = float(inA[base + c * pc.HW]);
+        ss += v * v;
+    }
+    float inv = 1.0 / (1e-4 + sqrt(ss) * sqrt(1.0 / float(pc.C)));
+    for (int c = 0; c < pc.C; c++) outp[base + c * pc.HW] = float16_t(float(inA[base + c * pc.HW]) * inv);
+}

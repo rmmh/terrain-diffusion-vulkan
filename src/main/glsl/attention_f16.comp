@@ -1,0 +1,76 @@
+#version 450
+// fp16 activation variant of multi-head self-attention (fp32 compute, fp16 I/O).
+#extension GL_EXT_control_flow_attributes : enable
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+
+layout(local_size_x = 64) in;
+
+layout(std430, binding = 0) readonly buffer BufA { float16_t qkv[]; };
+layout(std430, binding = 3) writeonly buffer BufO { float16_t outp[]; };
+
+layout(push_constant) uniform PC { int N; int heads; int P; } pc;
+
+const int CPH = 64;
+const int KB = 32;
+shared float Ks[KB][CPH + 1];
+shared float Vs[KB][CPH + 1];
+
+void main() {
+    int tid = int(gl_LocalInvocationID.x);
+    int qi = int(gl_WorkGroupID.x) * 64 + tid;
+    int h = int(gl_WorkGroupID.y);
+    int b = int(gl_WorkGroupID.z);
+    int C = pc.heads * CPH;
+    int base = (b * 3 * C + h * CPH * 3) * pc.P;
+    float alpha = sqrt(1.0 / float(CPH));
+    bool valid = qi < pc.P;
+
+    float q[CPH];
+    float o[CPH];
+    float ss = 0.0;
+    [[unroll]] for (int c = 0; c < CPH; c++) {
+        q[c] = valid ? float(qkv[base + (c * 3 + 0) * pc.P + qi]) : 0.0;
+        ss += q[c] * q[c];
+        o[c] = 0.0;
+    }
+    float qs = 1.0 / (1e-4 + sqrt(ss) * alpha) / sqrt(float(CPH));
+    [[unroll]] for (int c = 0; c < CPH; c++) q[c] *= qs;
+
+    float m = -1e30;
+    float l = 0.0;
+    for (int k0 = 0; k0 < pc.P; k0 += KB) {
+        int j = tid & (KB - 1);
+        int s = tid < KB ? 1 : 2;
+        int key = k0 + j;
+        if (key < pc.P) {
+            float kss = 0.0;
+            for (int c = 0; c < CPH; c++) {
+                float v = float(qkv[base + (c * 3 + s) * pc.P + key]);
+                kss += v * v;
+            }
+            float inv = 1.0 / (1e-4 + sqrt(kss) * alpha);
+            for (int c = 0; c < CPH; c++) {
+                float v = float(qkv[base + (c * 3 + s) * pc.P + key]) * inv;
+                if (s == 1) Ks[j][c] = v; else Vs[j][c] = v;
+            }
+        }
+        barrier();
+        int cnt = min(KB, pc.P - k0);
+        for (int jj = 0; jj < cnt; jj++) {
+            float d = 0.0;
+            [[unroll]] for (int c = 0; c < CPH; c++) d += q[c] * Ks[jj][c];
+            float mn = max(m, d);
+            float corr = exp(m - mn);
+            float e = exp(d - mn);
+            l = l * corr + e;
+            [[unroll]] for (int c = 0; c < CPH; c++) o[c] = o[c] * corr + e * Vs[jj][c];
+            m = mn;
+        }
+        barrier();
+    }
+    if (!valid) return;
+    float invl = 1.0 / l;
+    int ob = (b * C + h * CPH) * pc.P + qi;
+    [[unroll]] for (int c = 0; c < CPH; c++) outp[ob + c * pc.P] = float16_t(o[c] * invl);
+}

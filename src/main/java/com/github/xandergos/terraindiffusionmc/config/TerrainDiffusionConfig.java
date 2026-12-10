@@ -9,13 +9,13 @@ import java.nio.file.Path;
 import java.util.Properties;
 
 public final class TerrainDiffusionConfig {
-    private static final String FILE_NAME = "terrain-diffusion-mc.properties";
-    private static final String RESOURCE_PATH = "/" + FILE_NAME;
+    /** User config file in the config directory (separate from the original mod's terrain-diffusion-mc.properties). */
+    private static final String FILE_NAME = "terrain-diffusion-vulkan.properties";
+    /** Bundled defaults, copied to FILE_NAME on first launch. */
+    private static final String RESOURCE_PATH = "/terrain-diffusion-mc.properties";
     private static final Properties PROPERTIES = new Properties();
-    private static final String BUILD_VARIANT = readBuildVariant();
-    private static final boolean DEFAULT_OFFLOAD_MODELS = true;
     private static final boolean DEFAULT_VALIDATE_MODEL = true;
-    private static final int DEFAULT_EXPLORER_PORT = 19801;
+    private static final int DEFAULT_EXPLORER_PORT = 19802;
     private static final int DEFAULT_TILE_SIZE = 256;
 
     static {
@@ -29,20 +29,34 @@ public final class TerrainDiffusionConfig {
     private TerrainDiffusionConfig() {
     }
 
-    /** Inference device: "cpu", "gpu", or "auto" (try GPU then fall back to CPU). */
+    /**
+     * Inference device: "auto" (Vulkan GPU, falling back to CPU), "vulkan" (fail if Vulkan is unusable)
+     * or "cpu". Any other value is treated as "auto".
+     */
     public static String inferenceDevice() {
-        String device = readString("inference.device", "gpu");
-        // On the CPU build "gpu" is meaningless (no dedicated GPU provider), so treat it as "auto":
-        // tries CoreML on macOS, falls back to CPU elsewhere.
-        if ("cpu".equals(BUILD_VARIANT)) {
-            return "auto";
-        }
-        return device;
+        String device = readString("inference.device", "auto");
+        return switch (device) {
+            case "vulkan", "cpu" -> device;
+            default -> "auto";
+        };
     }
 
-    /** Whether to offload inactive models from VRAM between pipeline stages. */
-    public static boolean offloadModels() {
-        return readBoolean("inference.offload_models", DEFAULT_OFFLOAD_MODELS);
+    /** Optional substring of the Vulkan device name to prefer (e.g. "nvidia", "radeon"); empty = best GPU. */
+    public static String vulkanDevice() {
+        String v = PROPERTIES.getProperty("inference.vulkan_device");
+        return v == null || v.isBlank() ? null : v.trim();
+    }
+
+    /** Vulkan convolution kernel: "auto" (fastest supported), "nv2", "khr" or "f32". */
+    public static String vulkanConvPath() {
+        return readString("inference.vulkan_conv", "auto");
+    }
+
+    /** Worker threads for CPU inference (default: half the logical cores, leaving the rest to Minecraft). */
+    public static int cpuThreads() {
+        int def = Math.max(1, Runtime.getRuntime().availableProcessors() / 2);
+        int n = readInt("inference.cpu_threads", 0);
+        return n > 0 ? n : def;
     }
 
     /** TCP port for the local terrain explorer HTTP server. */
@@ -87,7 +101,7 @@ public final class TerrainDiffusionConfig {
         }
 
         if (!loadedFromResource) {
-            PROPERTIES.setProperty("inference.device", "gpu");
+            PROPERTIES.setProperty("inference.device", "auto");
             PROPERTIES.setProperty("validate_model", String.valueOf(DEFAULT_VALIDATE_MODEL));
             PROPERTIES.setProperty("tile_size", String.valueOf(DEFAULT_TILE_SIZE));
         }
@@ -155,16 +169,4 @@ public final class TerrainDiffusionConfig {
     private static boolean isPowerOfTwo(int value) {
         return (value & (value - 1)) == 0;
     }
-
-    private static String readBuildVariant() {
-        try (InputStream in = TerrainDiffusionConfig.class.getResourceAsStream("/build-variant.properties")) {
-            if (in == null) return "unknown";
-            Properties props = new Properties();
-            props.load(in);
-            return props.getProperty("build.variant", "unknown");
-        } catch (IOException e) {
-            return "unknown";
-        }
-    }
-
 }

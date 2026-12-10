@@ -1,0 +1,86 @@
+#version 450
+// Fused implicit-GEMM convolution via VK_NV_cooperative_matrix2 (workgroup-scope matrices).
+// Fallback for shapes where H*W % BN != 0; uses double-buffered bank-conflict-free Bs.
+#extension GL_EXT_control_flow_attributes : enable
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_NV_cooperative_matrix2 : require
+#extension GL_KHR_memory_scope_semantics : require
+
+layout(local_size_x_id = 0) in;
+layout(constant_id = 0) const uint WG_SIZE = 256;
+layout(constant_id = 1) const uint BM = 64;
+layout(constant_id = 2) const uint BN = 64;
+layout(constant_id = 3) const uint BK = 32;
+
+const uint BS_STRIDE = BN + 8;
+
+layout(std430, binding = 0) readonly buffer BufA { float16_t inA[]; };
+layout(std430, binding = 1) readonly buffer BufB { float16_t inB[]; };
+layout(std430, binding = 2) readonly buffer BufW { float16_t wt[]; };
+layout(std430, binding = 3) writeonly buffer BufO { float16_t outp[]; };
+layout(std430, binding = 4) readonly buffer BufX { float16_t aux[]; };
+
+layout(push_constant) uniform PC {
+    int N; int H; int W; int cA; int cB; int cout; int k; int flags;
+    float sA; float sB; float wa; float wb; float clipv;
+    int kSplit;
+} pc;
+
+shared float16_t Bs[2][BK * BS_STRIDE];
+shared float Cs[BM * BN];
+
+#include "conv_common.glsl"
+
+void main() {
+    uint tid = gl_LocalInvocationID.x;
+    int n0 = int(gl_WorkGroupID.x * BN);
+    int m0 = int(gl_WorkGroupID.y * BM);
+    int HW = pc.H * pc.W;
+    int NP = pc.N * HW;
+    int cin = pc.cA + pc.cB;
+    int K = cin * pc.k * pc.k;
+    PixelCoord px = decodePixel(n0 + int(tid % BN), HW);
+
+    tensorLayoutNV<2, gl_CooperativeMatrixClampModeConstantNV> tA =
+        createTensorLayoutNV(2, gl_CooperativeMatrixClampModeConstantNV);
+    tA = setTensorLayoutDimensionNV(tA, uint(pc.cout), uint(K));
+
+    coopmat<float, gl_ScopeWorkgroup, BM, BN, gl_MatrixUseAccumulator> acc =
+        coopmat<float, gl_ScopeWorkgroup, BM, BN, gl_MatrixUseAccumulator>(0.0);
+
+    int kBegin, kEnd;
+    kRange(K, kBegin, kEnd);
+    if (kBegin < kEnd) {
+        uint buf = 0u;
+        stageB(buf, kBegin, tid, px, HW, cin, K);
+        barrier();
+        for (int k0 = kBegin; k0 < kEnd; k0 += int(BK)) {
+            int kNext = k0 + int(BK);
+            uint nextBuf = 1u - buf;
+            if (kNext < kEnd) {
+                stageB(nextBuf, kNext, tid, px, HW, cin, K);
+            }
+            coopmat<float16_t, gl_ScopeWorkgroup, BM, BK, gl_MatrixUseA> a;
+            coopMatLoadTensorNV(a, wt, 0, sliceTensorLayoutNV(tA, uint(m0), BM, uint(k0), BK));
+            coopmat<float16_t, gl_ScopeWorkgroup, BK, BN, gl_MatrixUseB> bm;
+            coopMatLoad(bm, Bs[buf], 0, BS_STRIDE, gl_CooperativeMatrixLayoutRowMajor);
+            acc = coopMatMulAdd(a, bm, acc);
+            if (kNext < kEnd) {
+                barrier();
+                buf = nextBuf;
+            }
+        }
+    }
+
+    coopMatStore(acc, Cs, 0, BN, gl_CooperativeMatrixLayoutRowMajor);
+    barrier();
+
+    for (uint e = tid; e < BM * BN; e += WG_SIZE) {
+        int co = m0 + int(e / BN);
+        int p = n0 + int(e % BN);
+        if (co < pc.cout && p < NP) storeOutput(co, p, HW, Cs[e]);
+    }
+}
