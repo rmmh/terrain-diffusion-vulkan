@@ -218,6 +218,8 @@ def generatePack = tasks.register('generatePack', Exec) {
     inputs.dir(rootProject.file('src/main/resources/data'))
     outputs.dir(generatedPack)
     def packDir = new File(generatedPack, "terrain-diffusion-mc/packs/${namespace}")
+    // Only this namespace's pack: a stale one (e.g. from before a namespace change) must not reach the jar.
+    doFirst { project.delete(generatedPack) }
     commandLine 'python3', rootProject.file('mc/loom/packdata.py').absolutePath, release,
             (project.findProperty('packJava') ?: "${javaHome(javaVersion)}/bin/java"), packDir.absolutePath
 }

@@ -210,9 +210,10 @@ def main():
     parser.add_argument('--shots', default=str(MC.parent / 'build' / 'mc' / 'ui-shots'))
     parser.add_argument('--timeout', type=int, default=240)
     parser.add_argument('--skip-build', action='store_true')
+    parser.add_argument('--jar', help='test this jar (e.g. the universal jar from mc/universal.py); implies --skip-build')
     args = parser.parse_args()
-    jar = build.ROOT / 'build' / 'libs' / build.JAR_NAME
-    if not args.skip_build:
+    jar = Path(args.jar).resolve() if args.jar else build.ROOT / 'build' / 'libs' / build.JAR_NAME
+    if not args.skip_build and not args.jar:
         jar = build.build(False, args.javac)
     xvfb = None
     if not Path(f'/tmp/.X11-unix/X{args.display.lstrip(":")}').exists():

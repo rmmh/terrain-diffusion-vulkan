@@ -18,11 +18,18 @@ import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
 
 /**
  * Chooses exactly one Minecraft adapter (this release's mixins and classes) before any version-specific game class
- * is linked. Reads the running release from the game's version.json; adapters.json is written by mc/build.py.
+ * is linked. Reads the running release from the game's version.json; adapters.json is written by mc/build.py, the
+ * Loom builds (mc/loom) and the universal jar (mc/universal.py).
+ *
+ * <p>adapters.json maps a release to one adapter, or to several when the release's game runs under different names
+ * per loader: before 26.x, Fabric and Quilt run intermediary names, Forge SRG names and NeoForge Mojang names. Each
+ * such adapter carries its {@code mapping}; the one matching the running loader is chosen. An adapter without a
+ * {@code mapping} (26.x: unobfuscated everywhere) serves every loader.
  */
 public final class VersionedMixins implements IMixinConfigPlugin {
   private JsonObject adapters;
   private String minecraft;
+  private JsonObject adapter;
 
   @Override
   public void onLoad(String mixinPackage) {
@@ -44,16 +51,69 @@ public final class VersionedMixins implements IMixinConfigPlugin {
         throw new IllegalStateException("Terrain Diffusion has no adapter for Minecraft " + minecraft
             + "; supported releases: " + adapters.entrySet().stream().map(java.util.Map.Entry::getKey).toList());
       }
+      String mapping = runtimeMapping(loader);
+      JsonElement candidates = adapters.get(minecraft);
+      for (JsonElement candidate : candidates.isJsonArray() ? candidates.getAsJsonArray() : single(candidates)) {
+        JsonObject a = candidate.getAsJsonObject();
+        if (!a.has("mapping") || a.get("mapping").getAsString().equals(mapping)) {
+          adapter = a;
+          break;
+        }
+      }
+      if (adapter == null) {
+        throw new IllegalStateException("Terrain Diffusion has no adapter for Minecraft " + minecraft + " with "
+            + mapping + " names (this loader); it has: " + candidates);
+      }
       System.out.println("TERRAIN_DIFFUSION_ADAPTER minecraft=" + minecraft + " namespace="
-          + adapters.getAsJsonObject(minecraft).get("namespace").getAsString());
+          + adapter.get("namespace").getAsString());
     } catch (IOException e) {
       throw new IllegalStateException("Cannot select Terrain Diffusion's Minecraft adapter", e);
     }
   }
 
+  private static com.google.gson.JsonArray single(JsonElement element) {
+    com.google.gson.JsonArray array = new com.google.gson.JsonArray();
+    array.add(element);
+    return array;
+  }
+
+  /**
+   * The names the running game uses: "intermediary" (Fabric, Quilt), "srg" (Forge before 1.20.6) or "mojang"
+   * (NeoForge; also Forge 1.20.6+, which this mod does not target). Only consulted for releases with per-loader
+   * adapters (before 26.x). Fabric is checked first: Quilt provides the same API, and a Forge or NeoForge class on a
+   * Fabric classpath (a library) must not win.
+   */
+  private static String runtimeMapping(ClassLoader loader) {
+    if (present(loader, "net.fabricmc.loader.api.FabricLoader")
+        || present(loader, "org.quiltmc.loader.api.QuiltLoader")) {
+      return "intermediary";
+    }
+    if (present(loader, "net.neoforged.fml.common.Mod") || present(loader, "net.neoforged.fml.loading.FMLLoader")) {
+      return "mojang";
+    }
+    if (present(loader, "net.minecraftforge.fml.common.Mod")
+        || present(loader, "net.minecraftforge.fml.loading.FMLLoader")) {
+      return "srg";
+    }
+    return "unknown";
+  }
+
+  private static boolean present(ClassLoader loader, String name) {
+    for (ClassLoader l : new ClassLoader[] {loader, Thread.currentThread().getContextClassLoader()}) {
+      if (l == null) continue;
+      if (l.getResource(name.replace('.', '/') + ".class") != null) return true;
+      try {
+        Class.forName(name, false, l);
+        return true;
+      } catch (ClassNotFoundException | LinkageError ignored) {
+        // Not this loader.
+      }
+    }
+    return false;
+  }
+
   @Override
   public List<String> getMixins() {
-    JsonObject adapter = adapters.getAsJsonObject(minecraft);
     String prefix = adapter.get("namespace").getAsString() + ".";
     List<String> names = new ArrayList<>();
     for (JsonElement name : adapter.getAsJsonArray("mixins")) names.add(prefix + name.getAsString());

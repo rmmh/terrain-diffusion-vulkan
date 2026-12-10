@@ -104,6 +104,7 @@ def merge(out, inputs):
         for name in names:
             info = zipfile.ZipInfo(name, date_time=(1980, 2, 1, 0, 0, 0))
             info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = 0o644 << 16
             z.writestr(info, merged[name])
     print(f'{out}: {", ".join(releases)} ({len(namespaces)} adapters, Java {base["java"]}+)')
 

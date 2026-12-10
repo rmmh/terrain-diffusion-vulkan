@@ -91,7 +91,7 @@ rewrites mixin annotations while remapping).
 | `mc/loom/targets.json` | Releases and loaders: Java version, data format, overlay chain (`mc/src/versions/<overlay>/`, later wins), `replace` source rewrites (`Identifier` was `ResourceLocation` before 1.21.11; `new ResourceLocation(...)` before 1.21), `forge_pack_format` (root `pack.mcmeta` Forge needs to read the jar as a resource pack). |
 | `mc/loom/target.gradle` | Applied to each subproject `:mc-<release>-<loader>` (directory `mc/loom/<release>-<loader>/`, whose `gradle.properties` sets `loom.platform`). `generateAdapter` writes the effective sources like `build.py`'s `adapter_sources()` (same package moves, `remap = false` dropped so Loom remaps, an empty overlay file removes a class, overlays may add classes, mixin list = the `@Mixin` classes found; `client/` and `mixin/client/` too, whose mixins go in adapters.json's `client` list) plus the loader metadata and merged translations from `mc/src/resources`; the core is `src/main/java` minus `CORE_EXCLUDES`. `VersionedMixins` still selects and logs the adapter. Adapters are keyed by (release, runtime mapping): namespace `mc1_20_1` on Fabric (intermediary), `mc1_20_1_srg` on Forge, `mc1_21_1_mojmap` on NeoForge, so per-target jars never collide. `-PuiTestRunDir=/abs/dir` makes `runClient` run the UI test driver there. |
 | `mc/loom/packdata.py` | `generatePack`: the release's vanilla data (from its server jar, or `java -DbundlerMainClass=net.minecraft.data.Main -jar server.jar --server --reports` where the jar has no worldgen JSON, i.e. 1.18.2), then `datagen.generate()`, `pack.mcmeta` (format from the jar's `version.json`), `index.txt`. Before 1.19 it synthesizes vanilla's `world_preset/normal.json` from the reported dimensions so datagen runs; 1.18.2 ignores presets and builds the world in `WorldTypeMixin` from `level-type`. |
-| `mc/loom/verify.py` | Like `mc/verify.py` for these jars, one server at a time, each under 60 s: adapter selected, backend logged, land spawn found, forceload completed, no ERROR lines, and the test config's non-default `world.*` settings logged at load and saved with the world. `--merged-fabric` runs the Fabric targets on the merged jar. Loaders are installed once outside the timed run (`mc/run/<release>/<loader>`), installers pinned in `mc/loom/loaders.lock.json`. |
+| `mc/loom/verify.py` | Like `mc/verify.py` for these jars, `--jobs` (default 4) servers at once after a sequential loader install and one warm-up server, each under 60 s: adapter selected, backend logged, land spawn found, a 2x2-chunk forceload at spawn completed, no ERROR lines, and the test config's non-default `world.*` settings logged at load and saved with the world. `--merged-fabric` runs the Fabric targets on the merged jar. Loaders are installed once outside the timed run (`mc/run/<release>/<loader>`), installers pinned in `mc/loom/loaders.lock.json`. |
 | `mc/loom/merge.py` | `./gradlew mcFabricJar`: combines the per-release Fabric jars (all intermediary) into `build/libs/terrain-diffusion-vulkan-<version>+<first>-<last>-fabric.jar`: adapter packages and packs as they are (one namespace per input), `adapters.json` merged, the core and shared resources once from the lowest-Java input (the others must match byte for byte), mixin configs identical but for the lowest `compatibilityLevel`/`minVersion`, `fabric.mod.json` depending on the exact release list. |
 | `mc/src/versions/1.21.11` ... `1.18.2` | Overlays by API era: `1.21.11` (pre-26 density/pack/registry/commands API), `1.21.1` (`createLevels(listener)`, `setSpawn(pos, angle)`, `SavedData.Factory`, `getPrecipitationAt(pos)`), `1.20.1` (codec registries, pre-1.20.5 packs, `computeIfAbsent(load, create, name)`), `1.19.4` (`sendSuccess(Component)`), `1.18.2` (`Codec` density codec, `TextComponent`, InputStream packs via `ServerPacksSource.loadPacks`, constructor commands, level-type world creation, height-adjusted temperature). |
 
@@ -128,3 +128,24 @@ rebuild the world with `WorldTypes.create` (the same generator as the `level-typ
 (the client screen only has the built-in ones). Tested on real headless clients (Xvfb): Fabric 1.21.11 and 1.18.2 on
 the merged jar, Forge 1.20.1 and NeoForge 1.21.1 through `runClient`; each creates a world with non-default settings
 and the integrated server logs them.
+
+## One jar for everything: `mc/universal.py`
+
+```sh
+python3 mc/universal.py [--skip-build]     # mc/build.py build, ./gradlew mcJars mcFabricJar, then assemble
+python3 mc/verify.py --accept-eula --all --jar build/libs/terrain-diffusion-vulkan-<version>-universal.jar
+python3 mc/loom/verify.py --accept-eula --jar build/libs/terrain-diffusion-vulkan-<version>-universal.jar \
+    [--targets ... 1.20.1-quilt 1.18.2-quilt]
+```
+
+`build/libs/terrain-diffusion-vulkan-<version>-universal.jar` combines the 26.x universal jar, the merged Fabric jar
+(1.17.1-1.21.11) and the Forge 1.17.1/1.20.1 and NeoForge 1.21.1 jars. Adapters keep their namespaces; `adapters.json`
+maps a release to a list of adapters when its loaders run different names (1.17.1 and 1.20.1: `intermediary` +
+`srg`; 1.21.1: `intermediary` + `mojang`), and `VersionedMixins` picks the one for the running loader (Fabric/Quilt
+API present: intermediary; NeoForge: Mojang; Forge: SRG); 26.x adapters have no `mapping` and serve every loader.
+The core and loader glue come from the Java 17 builds (only `NeoForgeEntry` is Java 21: NeoForge needs 21). One
+metadata file per loader covers its releases: `fabric.mod.json`/`quilt.mod.json` (1.17.1-1.21.11, 26.x, Java 17+),
+`mods.toml` (javafml `[37,)`: Forge 1.17.1, 1.20.1, 26.x), `neoforge.mods.toml` (FML `[4,)`: 1.21.1, 26.x). One
+mixin config (`minVersion` 0.8.4 for Forge 1.17.1, `JAVA_17`), no refmaps. The root `pack.mcmeta` (Forge reads the jar
+as a resource pack) carries `pack_format` 7 for Forge 1.17.1 and `forge:resource_pack_format`/`forge:data_pack_format`
+15 for Forge 1.20.1.

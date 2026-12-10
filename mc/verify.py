@@ -11,7 +11,7 @@ terrain-diffusion-vulkan-models folder of an installed game, by default mc/.cach
 Loader installers run as code, so each must match its SHA-256 in loaders.lock.json (--update-lock records new ones).
 """
 import argparse
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -135,6 +135,15 @@ def prepare(minecraft, name, args):
     return root, ['-Djline.terminal=none', '@' + str(arguments.relative_to(root))]
 
 
+
+def forceload_command(log_text):
+    """`forceload add` for the 2x2 chunks centred on the spawn our SpawnSelector logged (else on 0, 0)."""
+    spawns = re.findall(r'found land spawn at Spawn\[x=(-?\d+), y=-?\d+, z=(-?\d+)\]', log_text)
+    x, z = map(int, spawns[-1]) if spawns else (0, 0)
+    # The chunk-aligned corner nearest to (x - 8, z - 8): the spawn lies within the middle 16 blocks of the square.
+    x0, z0 = ((x - 8) >> 4) << 4, ((z - 8) >> 4) << 4
+    return f'forceload add {x0} {z0} {x0 + 31} {z0 + 31}'
+
 def verify(minecraft, name, jar, args, reports):
     root, launch = prepare(minecraft, name, args)
     for stale in (root / 'mods').glob('terrain-diffusion-*.jar'):
@@ -166,9 +175,9 @@ def verify(minecraft, name, jar, args, reports):
         timings['ready'] = round(time.monotonic() - started, 1)
         if ok:
             t = time.monotonic()
-            send('forceload add -1100 -1100 -973 -973')
-            ok = wait_for(r'Marked \d+ chunks')
-            timings['forceload_64_chunks'] = round(time.monotonic() - t, 1)
+            send(forceload_command(log_path.read_text(errors='replace')))
+            ok = wait_for(r'Marked (\d+|\[-?\d+, -?\d+\]) chunks')
+            timings['forceload_4_chunks'] = round(time.monotonic() - t, 1)
         try:
             send('stop')
         except (BrokenPipeError, OSError):
@@ -184,7 +193,7 @@ def verify(minecraft, name, jar, args, reports):
         'adapter': f'TERRAIN_DIFFUSION_ADAPTER minecraft={minecraft} namespace={namespace}' in output,
         'backend': 'Terrain diffusion inference backend:' in output,
         'spawn': 'found land spawn' in output,
-        'chunks': bool(re.search(r'Marked \d+ chunks', output)),
+        'chunks': bool(re.search(r'Marked (\d+|\[-?\d+, -?\d+\]) chunks', output)),
         'no_errors': not re.search(r'^\S*\s*\[[^\]]*/ERROR\]|Exception in server tick loop|Mixin apply.*failed', output, re.M),
     }
     seconds = round(time.monotonic() - started, 1)
@@ -210,27 +219,41 @@ def main():
     parser.add_argument('--versions', nargs='+', choices=list(VERSIONS), default=[max(VERSIONS, key=build.release)])
     parser.add_argument('--loaders', nargs='+', choices=list(LOADERS), default=['fabric'])
     parser.add_argument('--all', action='store_true', help='every release with every loader it lists')
-    parser.add_argument('--jobs', type=int, default=1, help='servers at once (they share one GPU)')
+    parser.add_argument('--jobs', type=int, default=4,
+                        help='servers at once (default 4; each has its own directory and port 0; they share one GPU)')
+    parser.add_argument('--jar', help='test this jar (e.g. the all-release universal jar from mc/universal.py); '
+                                      'implies --skip-build')
     args = parser.parse_args()
-    jar = build.ROOT / 'build' / 'libs' / build.JAR_NAME
-    if not args.skip_build:
+    jar = Path(args.jar).resolve() if args.jar else build.ROOT / 'build' / 'libs' / build.JAR_NAME
+    if not args.skip_build and not args.jar:
         jar = build.build(args.offline, args.javac)
     reports = build.ROOT / 'build' / 'mc' / 'reports'
     reports.mkdir(parents=True, exist_ok=True)
     combos = [(v, l) for v in (VERSIONS if args.all else args.versions)
               for l in (VERSIONS[v]['loaders'] if args.all else args.loaders) if l in VERSIONS[v]['loaders']]
+    # Loaders install (and download) once, one at a time, before any timed run; the first server then runs alone so
+    # one-time work shared by all of them (model caches) is done before servers run side by side.
+    for v, l in combos:
+        prepare(v, l, args)
+
+    def run(combo):
+        try:
+            return combo, verify(*combo, jar, args, reports), None
+        except Exception as error:
+            return combo, None, error
+
+    results = [run(combos[0])] if combos else []
+    with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
+        results += list(pool.map(run, combos[1:]))  # in order; each combination logs to its own file
     outcomes, errors = [], []
-    with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-        jobs = {pool.submit(verify, v, l, jar, args, reports): f'{v}/{l}' for v, l in combos}
-        for job in as_completed(jobs):
-            try:
-                outcome = job.result()
-                outcomes.append(outcome)
-                print(f"PASS {jobs[job]}: {outcome['seconds']}s (ready {outcome['ready']}s, "
-                      f"64 chunks {outcome.get('forceload_64_chunks')}s) {outcome['backend']}", flush=True)
-            except Exception as error:
-                errors.append(str(error))
-                print(f'FAIL {jobs[job]}: {error}', flush=True)
+    for (v, l), outcome, error in results:
+        if error is None:
+            outcomes.append(outcome)
+            print(f"PASS {v}/{l}: {outcome['seconds']}s (ready {outcome['ready']}s, "
+                  f"4 chunks {outcome.get('forceload_4_chunks')}s) {outcome['backend']}", flush=True)
+        else:
+            errors.append(str(error))
+            print(f'FAIL {v}/{l}: {error}', flush=True)
     report = {'jar': jar.name, 'jar_sha256': hashlib.sha256(jar.read_bytes()).hexdigest(),
               'results': sorted(outcomes, key=lambda o: (build.release(o['minecraft']), o['loader'])), 'errors': errors}
     (reports / 'verification.json').write_text(json.dumps(report, indent=2) + '\n')
