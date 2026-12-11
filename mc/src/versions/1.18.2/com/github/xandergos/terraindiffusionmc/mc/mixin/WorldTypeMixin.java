@@ -1,5 +1,6 @@
 package com.github.xandergos.terraindiffusionmc.mc.mixin;
 
+import com.github.xandergos.terraindiffusionmc.config.TerrainDiffusionConfig;
 import com.github.xandergos.terraindiffusionmc.mc.minecraft.TerrainDiffusion;
 import com.github.xandergos.terraindiffusionmc.mc.minecraft.WorldTypes;
 import net.minecraft.core.RegistryAccess;
@@ -23,6 +24,6 @@ public abstract class WorldTypeMixin {
     if (!type.equals(TerrainDiffusion.id("terrain_diffusion").toString())) return;
     long seed = WorldGenSettings.parseSeed(properties.levelSeed()).orElse(new java.util.Random().nextLong());
     cir.setReturnValue(WorldTypes.create(registries, seed, properties.generateStructures(), false,
-        WorldTypes.defaultType()));
+        WorldTypes.scaleType(TerrainDiffusionConfig.newWorldSettings().scale())));
   }
 }

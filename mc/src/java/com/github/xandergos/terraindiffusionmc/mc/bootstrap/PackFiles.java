@@ -1,5 +1,11 @@
 package com.github.xandergos.terraindiffusionmc.mc.bootstrap;
 
+import com.github.xandergos.terraindiffusionmc.config.TerrainDiffusionConfig;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import java.io.ByteArrayInputStream;
+import java.io.Reader;
+
 import java.io.BufferedReader;
 import java.io.FileNotFoundException;
 import java.io.IOException;
@@ -55,7 +61,26 @@ public final class PackFiles {
     String stored = INDEX.getOrDefault(path, ROOT + path);
     InputStream in = PackFiles.class.getResourceAsStream(stored);
     if (in == null) throw new FileNotFoundException(stored);
-    return in;
+    return path.equals(WORLD_PRESET) ? scaledPreset(in) : in;
+  }
+
+  /** Our world preset; a new world's overworld gets its dimension type (world height) from it. */
+  private static final String WORLD_PRESET = "data/terrain-diffusion-mc/worldgen/world_preset/terrain_diffusion.json";
+
+  /**
+   * The world preset with the overworld's dimension type for the configured new-world scale (world.scale), so a
+   * world created without the settings screen (dedicated servers, or Create World without Customize) is as tall as
+   * its terrain. The screen replaces the type itself. A world saves its dimension type, so this only affects new ones.
+   */
+  private static InputStream scaledPreset(InputStream in) throws IOException {
+    JsonObject preset;
+    try (Reader r = new InputStreamReader(in, StandardCharsets.UTF_8)) {
+      preset = new JsonParser().parse(r).getAsJsonObject(); // not parseReader: Minecraft 1.17.1 ships gson 2.8.0
+    }
+    int scale = TerrainDiffusionConfig.newWorldSettings().scale();
+    preset.getAsJsonObject("dimensions").getAsJsonObject("minecraft:overworld")
+        .addProperty("type", "terrain-diffusion-mc:terrain_diffusion_scale_" + scale);
+    return new ByteArrayInputStream(preset.toString().getBytes(StandardCharsets.UTF_8));
   }
 
   /** Namespaces with data files ("data/<namespace>/..."). */
