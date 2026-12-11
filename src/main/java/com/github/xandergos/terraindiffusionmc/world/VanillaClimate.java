@@ -103,6 +103,18 @@ public final class VanillaClimate {
     }
 
     /** Parameters are stored per block as shorts (vanilla itself quantizes them to 1/10000). */
+    /** Inverse of the temperature mapping: degrees C for a vanilla temperature parameter (clamped to -15..32 C). */
+    public static float temperatureC(float param) {
+        if (param <= TEMP_P[0]) return TEMP_C[0];
+        for (int i = 1; i < TEMP_P.length; i++) {
+            if (param <= TEMP_P[i]) {
+                float t = (param - TEMP_P[i - 1]) / (TEMP_P[i] - TEMP_P[i - 1]);
+                return TEMP_C[i - 1] + t * (TEMP_C[i] - TEMP_C[i - 1]);
+            }
+        }
+        return TEMP_C[TEMP_C.length - 1];
+    }
+
     public static short pack(float v) {
         return (short) Math.round(Math.max(-3.2f, Math.min(3.2f, v)) * 10000f);
     }

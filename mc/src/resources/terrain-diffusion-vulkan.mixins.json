@@ -12,7 +12,8 @@
     "PacksMixin",
     "PacksAccess",
     "BiomeMixin",
-    "FillBoundMixin"
+    "FillBoundMixin",
+    "SnowDepthMixin"
   ],
   "client": [
     "client.ClientLanguageMixin",
