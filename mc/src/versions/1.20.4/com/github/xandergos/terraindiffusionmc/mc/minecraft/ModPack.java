@@ -1,0 +1,101 @@
+package com.github.xandergos.terraindiffusionmc.mc.minecraft;
+
+import com.github.xandergos.terraindiffusionmc.mc.bootstrap.PackFiles;
+import java.io.BufferedReader;
+import java.io.FileNotFoundException;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+import java.util.TreeSet;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.Identifier;
+import net.minecraft.server.packs.AbstractPackResources;
+import net.minecraft.server.packs.PackResources;
+import net.minecraft.server.packs.PackType;
+import net.minecraft.server.packs.repository.Pack;
+import net.minecraft.server.packs.repository.PackSource;
+import net.minecraft.server.packs.repository.RepositorySource;
+import net.minecraft.server.packs.resources.IoSupplier;
+
+/**
+ * The mod's worldgen data as a built-in, always-enabled data pack, registered through vanilla on every loader
+ * (1.20.2-1.20.4 pack API: packs by id, IoSupplier resources, a two-method ResourcesSupplier). The data is generated at build time from this release's vanilla data and stored under
+ * {@code terrain-diffusion-mc/packs/<adapter>/} with an index.
+ */
+public final class ModPack extends AbstractPackResources {
+  private static final List<String> FILES = readIndex();
+  private static final Set<String> NAMESPACES = namespaces();
+
+  public static final RepositorySource SOURCE = consumer -> {
+    Pack pack = Pack.readMetaAndCreate("terrain-diffusion-mc:worldgen", Component.literal("Terrain Diffusion"), true,
+        new Pack.ResourcesSupplier() {
+          @Override
+          public PackResources openPrimary(String id) {
+            return new ModPack(id);
+          }
+
+          @Override
+          public PackResources openFull(String id, Pack.Info info) {
+            return new ModPack(id);
+          }
+        }, PackType.SERVER_DATA, Pack.Position.TOP, PackSource.BUILT_IN);
+    if (pack == null) throw new IllegalStateException("cannot load the built-in Terrain Diffusion data pack");
+    consumer.accept(pack);
+  };
+
+  private ModPack(String id) {
+    super(id, true);
+  }
+
+  private static List<String> readIndex() {
+    return PackFiles.files();
+  }
+
+  /** Namespaces below data/ (from "data/<namespace>/..."). */
+  private static Set<String> namespaces() {
+    Set<String> out = new TreeSet<>();
+    for (String f : FILES) out.add(f.split("/", 3)[1]);
+    return out;
+  }
+
+  private static IoSupplier<InputStream> resource(String path) {
+    if (!PackFiles.has(path)) return null;
+    return () -> PackFiles.open(path);
+  }
+
+  @Override
+  public IoSupplier<InputStream> getRootResource(String... path) {
+    return resource(String.join("/", path));
+  }
+
+  @Override
+  public IoSupplier<InputStream> getResource(PackType type, Identifier id) {
+    return type == PackType.SERVER_DATA ? resource("data/" + id.getNamespace() + "/" + id.getPath()) : null;
+  }
+
+  @Override
+  public void listResources(PackType type, String namespace, String prefix, ResourceOutput out) {
+    if (type != PackType.SERVER_DATA) return;
+    // prefix names a directory ("worldgen/noise" must not match "worldgen/noise_settings/...").
+    String start = "data/" + namespace + "/" + prefix + (prefix.isEmpty() || prefix.endsWith("/") ? "" : "/");
+    for (String f : FILES) {
+      if (f.startsWith(start)) {
+        String path = f.substring(("data/" + namespace + "/").length());
+        out.accept(Identifier.fromNamespaceAndPath(namespace, path), resource(f));
+      }
+    }
+  }
+
+  @Override
+  public Set<String> getNamespaces(PackType type) {
+    return type == PackType.SERVER_DATA ? NAMESPACES : Set.of();
+  }
+
+  @Override
+  public void close() {}
+}

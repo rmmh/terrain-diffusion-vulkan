@@ -21,10 +21,12 @@ import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
  * is linked. Reads the running release from the game's version.json; adapters.json is written by mc/build.py, the
  * Loom builds (mc/loom) and the universal jar (mc/universal.py).
  *
- * <p>adapters.json maps a release to one adapter, or to several when the release's game runs under different names
- * per loader: before 26.x, Fabric and Quilt run intermediary names, Forge SRG names and NeoForge Mojang names. Each
- * such adapter carries its {@code mapping}; the one matching the running loader is chosen. An adapter without a
- * {@code mapping} (26.x: unobfuscated everywhere) serves every loader.
+ * <p>adapters.json maps a release to one adapter, or to several when the release's game differs per loader: before
+ * 26.x, Fabric and Quilt run intermediary names, Forge SRG names (Mojang names from 1.20.6) and NeoForge Mojang
+ * names. Each such adapter carries the {@code loader} it was built for (and its {@code mapping}); the one for the
+ * running loader is chosen. An adapter without a {@code loader} (26.x: unobfuscated everywhere) serves every loader.
+ * Several releases may map to the same adapter (a sibling release the adapter runs on unchanged, e.g. 1.20 on
+ * 1.20.1's).
  */
 public final class VersionedMixins implements IMixinConfigPlugin {
   private JsonObject adapters;
@@ -51,18 +53,18 @@ public final class VersionedMixins implements IMixinConfigPlugin {
         throw new IllegalStateException("Terrain Diffusion has no adapter for Minecraft " + minecraft
             + "; supported releases: " + adapters.entrySet().stream().map(java.util.Map.Entry::getKey).toList());
       }
-      String mapping = runtimeMapping(loader);
+      String running = runtimeLoader(loader);
       JsonElement candidates = adapters.get(minecraft);
       for (JsonElement candidate : candidates.isJsonArray() ? candidates.getAsJsonArray() : single(candidates)) {
         JsonObject a = candidate.getAsJsonObject();
-        if (!a.has("mapping") || a.get("mapping").getAsString().equals(mapping)) {
+        if (!a.has("loader") || a.get("loader").getAsString().equals(running)) {
           adapter = a;
           break;
         }
       }
       if (adapter == null) {
-        throw new IllegalStateException("Terrain Diffusion has no adapter for Minecraft " + minecraft + " with "
-            + mapping + " names (this loader); it has: " + candidates);
+        throw new IllegalStateException("Terrain Diffusion has no adapter for Minecraft " + minecraft + " on "
+            + running + "; it has: " + candidates);
       }
       // Shared code (PackFiles) finds this adapter's data through it; a system property is visible to every class
       // loader, unlike a static field of this plugin.
@@ -81,22 +83,23 @@ public final class VersionedMixins implements IMixinConfigPlugin {
   }
 
   /**
-   * The names the running game uses: "intermediary" (Fabric, Quilt), "srg" (Forge before 1.20.6) or "mojang"
-   * (NeoForge; also Forge 1.20.6+, which this mod does not target). Only consulted for releases with per-loader
-   * adapters (before 26.x). Fabric is checked first: Quilt provides the same API, and a Forge or NeoForge class on a
-   * Fabric classpath (a library) must not win.
+   * The running loader family: "fabric" (Fabric and Quilt: intermediary names), "neoforge" (Mojang names) or "forge"
+   * (SRG names before 1.20.6, Mojang names since). Only consulted for releases with per-loader adapters (before
+   * 26.x), whose adapters.json entries carry the {@code loader} they were built for (and its {@code mapping}). Fabric
+   * is checked first: Quilt provides the same API, and a Forge or NeoForge class on a Fabric classpath (a library)
+   * must not win.
    */
-  private static String runtimeMapping(ClassLoader loader) {
+  private static String runtimeLoader(ClassLoader loader) {
     if (present(loader, "net.fabricmc.loader.api.FabricLoader")
         || present(loader, "org.quiltmc.loader.api.QuiltLoader")) {
-      return "intermediary";
+      return "fabric";
     }
     if (present(loader, "net.neoforged.fml.common.Mod") || present(loader, "net.neoforged.fml.loading.FMLLoader")) {
-      return "mojang";
+      return "neoforge";
     }
     if (present(loader, "net.minecraftforge.fml.common.Mod")
         || present(loader, "net.minecraftforge.fml.loading.FMLLoader")) {
-      return "srg";
+      return "forge";
     }
     return "unknown";
   }

@@ -26,12 +26,19 @@ import shutil
 import subprocess
 import time
 import urllib.request
+import zipfile
 
 LOOM = Path(__file__).resolve().parent
 MC = LOOM.parent
 ROOT = MC.parent
 CACHE = MC / '.cache' / 'loom'
-TARGETS = {k: v for k, v in json.loads((LOOM / 'targets.json').read_text()).items() if not k.startswith('_')}
+BUILT = {k: v for k, v in json.loads((LOOM / 'targets.json').read_text()).items() if not k.startswith('_')}
+# Every tested release: the built ones, plus the sibling releases ("also") that run a built release's adapter
+# unchanged; those test that adapter's jar ('adapter': the release it was built for) with their own loader versions.
+TARGETS = {r: dict(s, adapter=r) for r, s in BUILT.items()}
+for _built, _spec in BUILT.items():
+    for _alias, _loaders in _spec.get('also', {}).items():
+        TARGETS[_alias] = dict(_spec, adapter=_built, loaders=_loaders)
 LOCK = LOOM / 'loaders.lock.json'
 PROPS = dict(line.split('=', 1) for line in (ROOT / 'gradle.properties').read_text().splitlines()
              if '=' in line and not line.lstrip().startswith('#'))
@@ -48,6 +55,29 @@ SETTINGS_LOGGED = r'Terrain Diffusion world settings: .*continent_size=\S1\.50.*
 
 def release_key(release):
     return tuple(int(p) for p in release.split('.'))
+
+
+# Releases up to 1.20.4 pre-generate the 441-chunk spawn area (radius 11) before "Done"; the adapter's test-only
+# SpawnRadiusMixin shrinks it (1.20.5+ already uses the spawnChunkRadius game rule, default 2).
+SPAWN_RADIUS = ['-Dterraindiffusion.test.spawnRadius=2']
+
+
+def namespace(release, loader, jar=None):
+    """The adapter namespace this release should select on this loader: from the jar's adapters.json when it has an
+    entry (a combined jar may share one adapter between releases), else the one target.gradle gives its build."""
+    family = 'fabric' if loader == 'quilt' else loader
+    if jar is not None:
+        with zipfile.ZipFile(jar) as z:
+            adapters = json.loads(z.read('terrain-diffusion-mc/adapters.json'))
+        entry = adapters.get(release)
+        for a in entry if isinstance(entry, list) else [entry] if entry else []:
+            if a.get('loader', family) == family:
+                return a['namespace']
+    built = TARGETS[release]['adapter']
+    suffix = {'fabric': '', 'quilt': '', 'forge': '_srg', 'neoforge': '_mojmap'}[loader]
+    if loader == 'forge' and release_key(built) >= (1, 20, 6):
+        suffix = '_forge'
+    return 'mc' + built.replace('.', '_') + suffix
 
 
 def all_targets():
@@ -187,7 +217,8 @@ def verify(target, args, reports):
     release, loader = target.rsplit('-', 1)
     spec = TARGETS[release]
     java = args.java or JAVA[spec['java']]
-    jar = ROOT / 'build' / 'libs' / f'terrain-diffusion-vulkan-{VERSION}+{release}-{loader}.jar'
+    built = spec['adapter']
+    jar = ROOT / 'build' / 'libs' / f'terrain-diffusion-vulkan-{VERSION}+{built}-{"fabric" if loader == "quilt" else loader}.jar'
     if loader in ('fabric', 'quilt') and args.merged_fabric:
         jar = merged_fabric_jar(release)
     if args.jar:
@@ -202,7 +233,8 @@ def verify(target, args, reports):
     started = time.monotonic()
     deadline = started + LIMIT_SECONDS
     with log_path.open('w') as log:
-        process = subprocess.Popen([java, '-Xmx4G', *launch, '--nogui'], cwd=root, stdin=subprocess.PIPE,
+        extra = SPAWN_RADIUS if release_key(release) <= (1, 20, 4) else []
+        process = subprocess.Popen([java, '-Xmx4G', *extra, *launch, '--nogui'], cwd=root, stdin=subprocess.PIPE,
                                    stdout=log, stderr=subprocess.STDOUT, text=True)
 
         def wait_for(pattern):
@@ -231,18 +263,26 @@ def verify(target, args, reports):
             send('stop')
         except (BrokenPipeError, OSError):
             pass
-        try:
-            process.wait(timeout=max(1, deadline + 3 - time.monotonic()))
-        except subprocess.TimeoutExpired:
+        # Forge 1.21.9 itself (no mods) sometimes never exits after saving: night-config's file watcher leaves a
+        # non-daemon scheduler thread (pool-N-thread-1). Once every dimension is saved, a JVM still up 3 s later is
+        # killed rather than waited for; the run reports it ('exit_hang').
+        saved_at = None
+        while process.poll() is None and time.monotonic() < deadline + 3:
+            if saved_at is None and 'All dimensions are saved' in log_path.read_text(errors='replace'):
+                saved_at = time.monotonic()
+            if saved_at is not None and time.monotonic() - saved_at > 3:
+                timings['exit_hang'] = True
+                break
+            time.sleep(0.25)
+        if process.poll() is None:
             process.kill()
             process.wait()
     seconds = round(time.monotonic() - started, 1)
     output = log_path.read_text(errors='replace')
     saved = root / 'world' / 'data' / 'terrain_diffusion_world_settings.dat'
     saved_text = gzip.decompress(saved.read_bytes()).decode('utf-8', 'replace') if saved.exists() else ''
-    namespace = 'mc' + release.replace('.', '_') + {'fabric': '', 'quilt': '', 'forge': '_srg', 'neoforge': '_mojmap'}[loader]
     checks = {
-        'adapter': f'TERRAIN_DIFFUSION_ADAPTER minecraft={release} namespace={namespace}' in output,
+        'adapter': f'TERRAIN_DIFFUSION_ADAPTER minecraft={release} namespace={namespace(release, loader, jar)}' in output,
         'backend': 'Terrain diffusion inference backend:' in output,
         'spawn': 'found land spawn' in output,
         'chunks': bool(re.search(MARKED, output)),
@@ -273,10 +313,8 @@ def main():
     parser.add_argument('--jar', help='run every target on this jar (e.g. the universal jar from mc/universal.py)')
     parser.add_argument('--merged-fabric', action='store_true',
                         help='run the Fabric targets on the merged Fabric jar (./gradlew mcFabricJar)')
-    # Releases up to 1.20.4 pre-generate a 441-chunk spawn area before "Done"; four of those sharing the GPU push
-    # some past the one-minute budget, so default to two.
-    parser.add_argument('--jobs', type=int, default=2,
-                        help='servers at once (default 2; each has its own directory and port 0)')
+    parser.add_argument('--jobs', type=int, default=4,
+                        help='servers at once (default 4; each has its own directory and port 0)')
     args = parser.parse_args()
     if args.build:
         env = dict(os.environ, JAVA_HOME=os.environ.get('TD_GRADLE_JAVA_HOME', '/usr/lib/jvm/java-21-openjdk'))
@@ -285,6 +323,8 @@ def main():
             tasks = ['mcJars', 'mcFabricJar']
         else:
             selected, tasks = [t for t in args.targets if not t.endswith('-quilt')], ['mcJars']
+        # Sibling releases ("also") test their adapter's build.
+        selected = sorted({f"{TARGETS[t.rsplit('-', 1)[0]]['adapter']}-{t.rsplit('-', 1)[1]}" for t in selected})
         subprocess.run([ROOT / 'gradlew', '--console=plain', f'-Pmc={",".join(selected)}', *tasks],
                        cwd=ROOT, env=env, check=True)
     reports = ROOT / 'build' / 'mc' / 'reports'
@@ -308,8 +348,9 @@ def main():
     for target, outcome, error in results:
         if error is None:
             outcomes.append(outcome)
+            hang = ', killed 3 s after saving' if outcome.get('exit_hang') else ''
             print(f"PASS {target}: {outcome['seconds']}s (ready {outcome['ready']}s, "
-                  f"4 chunks {outcome.get('forceload_4_chunks')}s) {outcome['backend']}", flush=True)
+                  f"4 chunks {outcome.get('forceload_4_chunks')}s{hang}) {outcome['backend']}", flush=True)
         else:
             errors.append(str(error))
             print(f'FAIL {target}: {error}', flush=True)

@@ -19,8 +19,15 @@ def javaVersion = spec.java as int
 // 1.21.1 Mojang names, so one release's adapters for different loaders are different classes. Fabric keeps the plain
 // release namespace (mc1_20_1, as in the merged Fabric jar); the others get a mapping suffix, so per-target jars can
 // later be combined into one without package or pack collisions (mc/loom/merge.py).
-def mapping = [fabric: 'intermediary', forge: 'srg', neoforge: 'mojang'][loader]
-def namespace = 'mc' + release.replace('.', '_') + [fabric: '', forge: '_srg', neoforge: '_mojmap'][loader]
+// Forge 1.20.6+ also runs on Mojang names (its adapter gets the suffix _forge, apart from NeoForge's _mojmap).
+def releaseKey = { String r -> r.tokenize('.').collect { (it as int) + 1000 }.join('.') }
+def forgeMojang = loader == 'forge' && releaseKey(release) >= releaseKey('1.20.6')
+def mapping = forgeMojang ? 'mojang' : [fabric: 'intermediary', forge: 'srg', neoforge: 'mojang'][loader]
+def namespace = 'mc' + release.replace('.', '_') + (forgeMojang ? '_forge' : [fabric: '', forge: '_srg', neoforge: '_mojmap'][loader])
+// targets.json "also": sibling releases this adapter serves unchanged, with the loaders tested on each
+// ({"1.20": {"fabric": "0.18.1"}}). They get their own adapters.json key (same adapter) and metadata entry.
+def aliases = (spec.also ?: [:]).findAll { String r, loaders -> loaders.containsKey(loader) }.keySet().toList()
+def servedReleases = ([release] + aliases).sort { releaseKey(it) }
 def adapterPackage = 'com/github/xandergos/terraindiffusionmc/mc'
 def modVersion = rootProject.property('mod_version')
 def platform = project.findProperty('loom.platform') ?: 'fabric'
@@ -88,7 +95,7 @@ def generateAdapter = tasks.register('generateAdapter') {
     description = "Writes the effective adapter sources and loader metadata for Minecraft ${release} (${loader})"
     inputs.dir(rootProject.file('mc/src'))
     inputs.file(rootProject.file('mc/loom/targets.json'))
-    inputs.property('target', "${release}-${loader}-${modVersion}")
+    inputs.property('target', "${release}-${loader}-${modVersion}-${servedReleases}")
     outputs.dirs(generatedJava, generatedResources)
     doLast {
         project.delete(generatedJava, generatedResources)
@@ -151,8 +158,8 @@ def generateAdapter = tasks.register('generateAdapter') {
         // Metadata: mc/src/resources templates, filled in for this one release.
         def values = [
                 version         : modVersion,
-                minecraft_list  : JsonOutput.toJson([release]),
-                minecraft_ranges: "[${release}]".toString(),
+                minecraft_list  : JsonOutput.toJson(servedReleases),
+                minecraft_ranges: servedReleases.collect { "[${it}]" }.join(','),
                 java            : javaVersion.toString(),
         ]
         def fill = { String text ->
@@ -170,19 +177,26 @@ def generateAdapter = tasks.register('generateAdapter') {
             def mod = new JsonSlurper().parseText(fill(new File(resources, 'fabric.mod.json').text))
             write('fabric.mod.json', JsonOutput.prettyPrint(JsonOutput.toJson(mod)) + '\n')
         } else if (loader == 'forge') {
-            // javafml 47 is Forge 1.20.1.
+            // javafml 47 is Forge 1.20.1; the lowest Forge of this release and its siblings ("also").
+            def forgeMajor = ([spec.loaders.forge] + aliases.collect { spec.also[it].forge })
+                    .collect { (it as String).split('-')[1].split('\\.')[0] as int }.min()
             def text = fill(new File(resources, 'META-INF/mods.toml').text)
-                    .replaceFirst(/(?m)^loaderVersion=.*$/, "loaderVersion=\"[${spec.loaders.forge.split('-')[1].split('\\.')[0]},)\"")
+                    .replaceFirst(/(?m)^loaderVersion=.*$/, "loaderVersion=\"[${forgeMajor},)\"")
             write('META-INF/mods.toml', text)
             // Forge 1.17.1 reads every mod jar as a resource pack and warns without a root pack.mcmeta
             // (targets.json "forge_pack_format").
             if (spec.forge_pack_format) {
                 write('pack.mcmeta', JsonOutput.toJson([pack: [description: 'Terrain Diffusion', pack_format: spec.forge_pack_format]]) + '\n')
             }
+        } else if (releaseKey(release) < releaseKey('1.20.5')) {
+            // NeoForge 20.4 (FML 2) still reads META-INF/mods.toml, with Forge's format.
+            def text = fill(new File(resources, 'META-INF/mods.toml').text)
+                    .replaceFirst(/(?m)^loaderVersion=.*$/, 'loaderVersion="[2,)"')
+            write('META-INF/mods.toml', text)
         } else {
-            // NeoForge 21.x ships FML 4.
+            // NeoForge 20.5/20.6 ship FML 3, 21.x FML 4.
             def text = fill(new File(resources, 'META-INF/neoforge.mods.toml').text)
-                    .replaceFirst(/(?m)^loaderVersion=.*$/, 'loaderVersion="[4,)"')
+                    .replaceFirst(/(?m)^loaderVersion=.*$/, releaseKey(release) < releaseKey('1.21') ? 'loaderVersion="[3,)"' : 'loaderVersion="[4,)"')
             write('META-INF/neoforge.mods.toml', text)
         }
         def config = new JsonSlurper().parse(new File(resources, mixinConfigName))
@@ -194,9 +208,10 @@ def generateAdapter = tasks.register('generateAdapter') {
         // Forge 1.20.1 ships Mixin 0.8.5, Forge 1.17.1 0.8.4 (targets.json "mixin").
         config.minVersion = spec.mixin ?: '0.8.5'
         write(mixinConfigName, JsonOutput.prettyPrint(JsonOutput.toJson(config)) + '\n')
+        def entry = [namespace: namespace, mapping: mapping, loader: loader, release: release, mixins: mixins.sort(),
+                     client: clientMixins.sort()]
         write('terrain-diffusion-mc/adapters.json',
-                JsonOutput.prettyPrint(JsonOutput.toJson([(release): [namespace: namespace, mapping: mapping, loader: loader, mixins: mixins.sort(),
-                                                     client: clientMixins.sort()]])) + '\n')
+                JsonOutput.prettyPrint(JsonOutput.toJson(servedReleases.collectEntries { [(it): entry] })) + '\n')
         // Translations: the core's, plus the adapter's (mc/src/resources/assets/.../lang), as mc/build.py merges them.
         def slurper = new JsonSlurper()
         rootProject.fileTree('src/main/resources/assets').matching { include '*/lang/*.json' }.each { File core ->
