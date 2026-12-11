@@ -46,6 +46,8 @@ public final class ExplorerServer {
     private static final float NATIVE_RESOLUTION = WorldPipelineModelConfig.nativeResolution();
 
     private static volatile HttpServer SERVER;
+    /** HttpServer.stop() leaves the executor running; stop() shuts it down. */
+    private static volatile java.util.concurrent.ExecutorService SERVER_EXECUTOR;
     private static volatile int SERVER_PORT = -1;
 
     private ExplorerServer() {}
@@ -76,13 +78,15 @@ public final class ExplorerServer {
         server.createContext("/api/detail.png", ExplorerServer::handleDetailPng);
         server.createContext("/api/detail_raw", ExplorerServer::handleDetailRaw);
         // Single-thread executor matches Python's threaded=False
-        server.setExecutor(Executors.newSingleThreadExecutor(r -> {
+        java.util.concurrent.ExecutorService executor = Executors.newSingleThreadExecutor(r -> {
             Thread t = new Thread(r, "terrain-explorer-http");
             t.setDaemon(true);
             return t;
-        }));
+        });
+        server.setExecutor(executor);
         server.start();
         SERVER = server;
+        SERVER_EXECUTOR = executor;
         SERVER_PORT = port;
         LOG.info("Terrain explorer listening on {} port {}", bindAddress, port);
         return port;
@@ -92,6 +96,10 @@ public final class ExplorerServer {
         if (SERVER != null) {
             SERVER.stop(0);
             SERVER = null;
+            if (SERVER_EXECUTOR != null) {
+                SERVER_EXECUTOR.shutdownNow();
+                SERVER_EXECUTOR = null;
+            }
             SERVER_PORT = -1;
             LOG.info("Terrain explorer stopped.");
         }

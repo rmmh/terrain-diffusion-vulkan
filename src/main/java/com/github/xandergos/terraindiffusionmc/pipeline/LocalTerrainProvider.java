@@ -80,7 +80,8 @@ public final class LocalTerrainProvider {
     });
 
     private static volatile LocalTerrainProvider INSTANCE;
-    private static long instanceSeed;
+    /** Volatile: read by chunk workers, written by world load and the inference thread. */
+    private static volatile long instanceSeed;
 
     private final WorldPipeline pipeline;
 
@@ -107,12 +108,21 @@ public final class LocalTerrainProvider {
         PipelineModels.awaitLoad();
         PipelineModels models = PipelineModels.getInstance();
         if (models == null) throw new IllegalStateException("PipelineModels failed to load");
-        cacheEpoch++;
         if (INSTANCE == null) INSTANCE = new LocalTerrainProvider(seed, models);
-        INSTANCE.pipeline.setWorld(seed, settings);  // no-op if unchanged
-        instanceSeed = seed;
-        CACHE.clear();
-        PENDING.clear();
+        // On the inference thread, behind any tile still being computed: the pipeline's tile store is only safe
+        // there, and the epoch bump keeps such a tile (from the previous world) out of the cleared cache.
+        try {
+            submitToInferenceThread(() -> {
+                INSTANCE.pipeline.setWorld(seed, settings);  // no-op if unchanged
+                instanceSeed = seed;
+                cacheEpoch++;
+                CACHE.clear();
+                PENDING.clear();
+                return null;
+            });
+        } catch (Exception e) {
+            throw new RuntimeException("Failed to set the terrain pipeline's world", e);
+        }
     }
 
     public static LocalTerrainProvider getInstance() {
@@ -202,7 +212,11 @@ public final class LocalTerrainProvider {
         CacheKey key = new CacheKey(i1, j1, i2, j2);
         CacheEntry cached = CACHE.get(key);
         if (cached != null) {
-            cached.lastAccessed.set(CACHE_CLOCK.incrementAndGet());
+            // Approximate LRU: only advance the shared clock when this entry isn't already the most recent, so
+            // chunk workers hitting the same tile don't all contend on CACHE_CLOCK.
+            if (CACHE_CLOCK.get() - cached.lastAccessed.get() > 1) {
+                cached.lastAccessed.set(CACHE_CLOCK.incrementAndGet());
+            }
             return cached.data;
         }
 
@@ -212,6 +226,7 @@ public final class LocalTerrainProvider {
     private HeightmapData genHeightmap(CacheKey key, int i1, int j1, int i2, int j2) {
         int scale = WorldScaleManager.getCurrentScale();
         FutureTask<HeightmapData> task = new FutureTask<>(() -> {
+            long epoch = cacheEpoch;
             long computedWindowCountBefore = pipeline.getTotalComputedWindowCount();
             HeightmapData data = scale <= 1
                     ? handle1x(i1, j1, i2, j2)
@@ -224,9 +239,13 @@ public final class LocalTerrainProvider {
             LOG.debug(
                     "Terrain Diffusion ({}) finished generating region {}x{} ({} newly computed windows)",
                     InferenceBackend.describe(), regionWidth, regionHeight, newlyComputedWindowCount);
-            CACHE.put(key, new CacheEntry(data, new AtomicLong(CACHE_CLOCK.incrementAndGet())));
-            evictLruTo(MAX_CACHE_SIZE);
-            PENDING.remove(key);
+            // A tile computed for a previous world or seed must not repopulate the cleared cache, nor remove a
+            // newer request's PENDING entry for the same key.
+            if (epoch == cacheEpoch) {
+                CACHE.put(key, new CacheEntry(data, new AtomicLong(CACHE_CLOCK.incrementAndGet())));
+                evictLruTo(MAX_CACHE_SIZE);
+                PENDING.remove(key);
+            }
             return data;
         });
         Future<HeightmapData> existing = PENDING.putIfAbsent(key, task);
@@ -241,8 +260,13 @@ public final class LocalTerrainProvider {
         }
         try {
             return toRun.get();
+        } catch (InterruptedException e) {
+            // Only this waiter was cancelled; the task keeps running for the others and stays in PENDING, so a
+            // later request joins it instead of queueing a duplicate.
+            Thread.currentThread().interrupt();
+            throw new RuntimeException("Terrain tile interrupted: " + key, e);
         } catch (Exception e) {
-            PENDING.remove(key);
+            PENDING.remove(key, toRun);
             throw new RuntimeException("Terrain tile failed: " + key, e);
         }
     }

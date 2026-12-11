@@ -31,6 +31,8 @@ public final class PipelineModels implements AutoCloseable {
         loadStarted = true;
         loadFailure = null;
         loadDone = new CountDownLatch(1);
+        // This load's own latch: a retry after a failure replaces loadDone, and must not be counted down by us.
+        final CountDownLatch latch = loadDone;
         Thread t = new Thread(() -> {
             try {
                 LOG.info("Loading terrain-diffusion ML models (background)...");
@@ -40,10 +42,13 @@ public final class PipelineModels implements AutoCloseable {
                 LOG.info("Terrain-diffusion ML models loaded in {} ms", elapsed);
             } catch (Throwable e) {
                 loadFailure = e;
-                loadStarted = false;
                 LOG.error("Failed to load terrain-diffusion models", e);
             } finally {
-                loadDone.countDown();
+                latch.countDown();
+                // Allow a retry only once this load's waiters are released.
+                synchronized (PipelineModels.class) {
+                    if (INSTANCE == null) loadStarted = false;
+                }
             }
         }, "terrain-diffusion-models");
         t.setDaemon(true);
