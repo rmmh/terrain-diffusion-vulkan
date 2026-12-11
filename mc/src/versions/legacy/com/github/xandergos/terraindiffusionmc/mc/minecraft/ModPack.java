@@ -1,5 +1,6 @@
 package com.github.xandergos.terraindiffusionmc.mc.minecraft;
 
+import com.github.xandergos.terraindiffusionmc.mc.bootstrap.PackFiles;
 import java.io.BufferedReader;
 import java.io.FileNotFoundException;
 import java.io.IOException;

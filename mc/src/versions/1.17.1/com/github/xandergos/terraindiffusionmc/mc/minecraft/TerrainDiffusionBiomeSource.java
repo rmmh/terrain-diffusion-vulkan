@@ -1,5 +1,6 @@
 package com.github.xandergos.terraindiffusionmc.mc.minecraft;
 
+import com.github.xandergos.terraindiffusionmc.mc.bootstrap.PackFiles;
 import com.github.xandergos.terraindiffusionmc.world.TerrainQuery;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;

@@ -64,6 +64,9 @@ public final class VersionedMixins implements IMixinConfigPlugin {
         throw new IllegalStateException("Terrain Diffusion has no adapter for Minecraft " + minecraft + " with "
             + mapping + " names (this loader); it has: " + candidates);
       }
+      // Shared code (PackFiles) finds this adapter's data through it; a system property is visible to every class
+      // loader, unlike a static field of this plugin.
+      System.setProperty(PackFiles.ADAPTER_PROPERTY, adapter.get("namespace").getAsString());
       System.out.println("TERRAIN_DIFFUSION_ADAPTER minecraft=" + minecraft + " namespace="
           + adapter.get("namespace").getAsString());
     } catch (IOException e) {

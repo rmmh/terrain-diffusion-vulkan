@@ -1,4 +1,4 @@
-package com.github.xandergos.terraindiffusionmc.mc.minecraft;
+package com.github.xandergos.terraindiffusionmc.mc.bootstrap;
 
 import java.io.BufferedReader;
 import java.io.FileNotFoundException;
@@ -14,36 +14,48 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * The files of this adapter's built-in data pack (no Minecraft types, so every release's ModPack shares it).
+ * The files of the running adapter's built-in data pack: shared code (no Minecraft types), so every release's ModPack
+ * and the 1.17.1 biome table use one copy, and identical ModPacks can be shared between releases.
  *
  * <p>{@code terrain-diffusion-mc/packs/<adapter>/index.txt} lists the pack's files, one per line. A plain line is a
  * file stored under the adapter's directory; a line {@code path<TAB>stored} names a file stored once at
  * {@code terrain-diffusion-mc/packs/<stored>}, shared with other releases (the universal jar deduplicates them).
- * Root files (pack.mcmeta) are not indexed and live under the adapter's directory.
+ * Root files (pack.mcmeta) are not indexed and live under the adapter's directory. The adapter is the one
+ * {@link VersionedMixins} selected for the running game and loader.
  */
-final class PackFiles {
+public final class PackFiles {
+  /** System property naming the selected adapter's namespace, set by {@link VersionedMixins}. */
+  public static final String ADAPTER_PROPERTY = "terraindiffusion.adapter";
   private static final String PACKS = "/terrain-diffusion-mc/packs/";
-  private static final String ROOT = PACKS + "__ADAPTER_NAMESPACE__/";
+  private static final String ROOT = PACKS + adapter() + "/";
   /** Pack path to jar resource path, in index order. */
   private static final Map<String, String> INDEX = read();
 
   private PackFiles() {
   }
 
-  static List<String> files() {
+  public static List<String> files() {
     return Collections.unmodifiableList(new ArrayList<>(INDEX.keySet()));
   }
 
   /** Whether the pack has this file: an indexed data file, or a root file such as pack.mcmeta. */
-  static boolean has(String path) {
+  public static boolean has(String path) {
     return INDEX.containsKey(path) || PackFiles.class.getResource(ROOT + path) != null;
   }
 
-  static InputStream open(String path) throws IOException {
+  public static InputStream open(String path) throws IOException {
     String stored = INDEX.getOrDefault(path, ROOT + path);
     InputStream in = PackFiles.class.getResourceAsStream(stored);
     if (in == null) throw new FileNotFoundException(stored);
     return in;
+  }
+
+  private static String adapter() {
+    String ns = System.getProperty(ADAPTER_PROPERTY);
+    if (ns == null || ns.isEmpty()) {
+      throw new IllegalStateException("Terrain Diffusion's adapter was not selected (" + ADAPTER_PROPERTY + " unset)");
+    }
+    return ns;
   }
 
   private static Map<String, String> read() {

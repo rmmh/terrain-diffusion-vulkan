@@ -137,7 +137,7 @@ def generateAdapter = tasks.register('generateAdapter') {
             }
         }
         // Loader glue without Minecraft types: the adapter selector, and the @Mod class Forge/NeoForge want.
-        def glue = ["${adapterPackage}/bootstrap/VersionedMixins.java"]
+        def glue = ["${adapterPackage}/bootstrap/VersionedMixins.java", "${adapterPackage}/bootstrap/PackFiles.java"]
         if (loader == 'forge') glue << "${adapterPackage}/loader/ForgeEntry.java"
         if (loader == 'neoforge') glue << "${adapterPackage}/loader/NeoForgeEntry.java"
         glue.each { String relative ->

@@ -161,7 +161,7 @@ def expected_namespace(minecraft, jar):
 
 def verify(minecraft, name, jar, args, reports):
     root, launch = prepare(minecraft, name, args)
-    for stale in (root / 'mods').glob('terrain-diffusion-*.jar'):
+    for stale in (root / 'mods').glob('*.jar'):  # only our jar is ever installed; clear copies under any name
         stale.unlink()
     shutil.copy2(jar, root / 'mods' / jar.name)
     log_path = reports / f'{minecraft}-{name}.log'

@@ -6,12 +6,13 @@ Combines finished jars, each already in its runtime names:
 * mc/build.py's 26.x universal jar (26.1-26.4; unobfuscated, so one adapter per release serves Fabric, Quilt, Forge
   and NeoForge);
 * the merged Fabric jar (mc/loom/merge.py; 1.17.1-1.21.11, intermediary names, also Quilt);
-* the Loom per-target jars for Forge 1.17.1 and 1.20.1 (SRG names) and NeoForge 1.21.1 (Mojang names).
+* the Loom per-target jars for Forge (SRG names before 1.20.6, Mojang names since) and NeoForge (Mojang names), every
+  non-Fabric target in mc/loom/targets.json.
 
 Every adapter lives in its own namespace (`...mc.<ns>.*`, `...mc.adapters.<ns>.*`, `terrain-diffusion-mc/packs/<ns>/`),
 so they are copied as they are. `adapters.json` maps each release to its adapter, or to a list of adapters with their
-`mapping` when one release has several (1.17.1 and 1.20.1: intermediary + srg; 1.21.1: intermediary + mojang);
-VersionedMixins picks by the running loader. The Minecraft-free core and the loader glue (VersionedMixins, the
+`loader` and `mapping` when one release has several (e.g. 1.20.1: Fabric/intermediary + Forge/srg; 1.21.1: Fabric +
+NeoForge + Forge); VersionedMixins picks by the running loader. The Minecraft-free core and the loader glue (VersionedMixins, the
 @Mod classes) are taken once, from the Java 17 builds, so the jar loads on Java 17 (1.17.1-1.20.4). Loader metadata is
 written once per loader, covering all of its releases.
 
@@ -20,6 +21,7 @@ written once per loader, covering all of its releases.
 Without --skip-build it first runs `mc/build.py build` and `./gradlew mcJars mcFabricJar`.
 """
 import argparse
+import sys
 import hashlib
 import json
 import os
@@ -29,6 +31,7 @@ import subprocess
 import zipfile
 
 MC = Path(__file__).resolve().parent
+sys.path.insert(0, str(MC))
 ROOT = MC.parent
 LIBS = ROOT / 'build' / 'libs'
 PROPS = dict(line.split('=', 1) for line in (ROOT / 'gradle.properties').read_text().splitlines()
@@ -36,6 +39,7 @@ PROPS = dict(line.split('=', 1) for line in (ROOT / 'gradle.properties').read_te
 VERSION = PROPS['mod_version'].strip()
 BASE = f'terrain-diffusion-vulkan-{VERSION}'
 OUT = LIBS / f'{BASE}-universal.jar'
+OUT_UITEST = LIBS / f'{BASE}-universal-uitest.jar'  # with the client UI test hook (mc/uitest.py)
 ADAPTERS = 'terrain-diffusion-mc/adapters.json'
 MIXINS = 'terrain-diffusion-vulkan.mixins.json'
 PKG = 'com/github/xandergos/terraindiffusionmc/mc/'
@@ -45,9 +49,11 @@ METADATA = {'fabric.mod.json', 'quilt.mod.json', 'META-INF/mods.toml', 'META-INF
             'META-INF/MANIFEST.MF', MIXINS, ADAPTERS, 'pack.mcmeta'}
 # Classes that may target a newer Java than 17: loaded only where that Java is required anyway.
 NEWER_JAVA_OK = {PKG + 'loader/NeoForgeEntry.class'}  # NeoForge 1.21.1+: Java 21
-# Lowest Forge FML (javafml) and NeoForge FML major versions: Forge 1.17.1 is 37, NeoForge 1.21.1 ships FML 4.
-FORGE_LOADER = '[37,)'
-NEOFORGE_LOADER = '[4,)'
+# Lowest javafml versions: META-INF/mods.toml is read by Forge (1.17.1 is javafml 37) and by NeoForge 1.20.4 (FML 2,
+# which still reads mods.toml); META-INF/neoforge.mods.toml by NeoForge 1.20.5+ (20.6: FML 3, 21.x: FML 4). Not the
+# literal "[2,)": Forge 1.20.6+ takes a mods.toml with exactly that range and no forge dependency for a NeoForge mod.
+FORGE_LOADER = '[1,)'
+NEOFORGE_LOADER = '[3,)'
 # Root pack.mcmeta for Forge's mod-file resource pack: 1.17.1 reads pack_format (7); Forge 1.18-1.20.4 prefers its
 # forge:* keys (1.20.1: 15); 26.x ignores the file's format for mod packs. See mc/README.md.
 PACK_MCMETA = {'pack': {'description': 'Terrain Diffusion', 'pack_format': 7,
@@ -62,10 +68,15 @@ def inputs():
     fabric = sorted(LIBS.glob(f'{BASE}+*-*-fabric.jar'), key=lambda p: p.stat().st_mtime)
     fabric = [p for p in fabric if re.fullmatch(re.escape(BASE) + r'\+\d[\d.]*-\d[\d.]*-fabric\.jar', p.name)]
     if not fabric:
-        raise SystemExit('no merged Fabric jar; run ./gradlew mcFabricJar')
+        raise SystemExit('no merged Fabric jar; run ./gradlew mcJars mcFabricJar')
+    # Every Forge and NeoForge Loom target (mc/loom/targets.json), by its Java version.
+    targets = {r: s for r, s in json.loads((MC / 'loom' / 'targets.json').read_text()).items() if not r.startswith('_')}
+    others = [(spec['java'], release, LIBS / f'{BASE}+{release}-{loader}.jar')
+              for release, spec in targets.items() for loader in spec['loaders'] if loader != 'fabric']
+    others.sort(key=lambda t: (t[0], release_key(t[1])))
     # Shared classes come from the first input that has them: Java 17 builds first.
-    return [LIBS / f'{BASE}+1.17.1-forge.jar', fabric[-1], LIBS / f'{BASE}+1.20.1-forge.jar',
-            LIBS / f'{BASE}+1.21.1-neoforge.jar', LIBS / f'{BASE}+mc26-universal.jar']
+    return ([p for java, _, p in others if java <= 17] + [fabric[-1]] + [p for java, _, p in others if java > 17]
+            + [LIBS / f'{BASE}+mc26-universal.jar'])
 
 
 def read(path):
@@ -175,6 +186,163 @@ def share_pack_files(merged):
     return len(moved), len({v for v in moved.values()})
 
 
+# Classes identical across adapters are stored once and every adapter is relinked to the shared copy.
+_OUR = rb'com[/.]github[/.]xandergos[/.]terraindiffusionmc[/.]mc[/.]'
+_REF = re.compile(_OUR + rb'(adapters[/.])?(mc[0-9a-z_]+)[/.]([A-Za-z0-9_$/.]*[A-Za-z0-9_$])')
+
+
+def _unit(rel):
+    """Top-level class of a class path ('minecraft/ModPack$1' -> 'minecraft/ModPack'): it moves with its inner classes."""
+    head, _, name = rel.rpartition('/')
+    return (head + '/' if head else '') + name.split('$', 1)[0]
+
+
+def relink_shared_classes(merged, adapters):
+    """
+    Stores each adapter class that is identical in several adapters (apart from references to its own adapter's classes)
+    once, under ...mc/shared<k>/, and points every adapter at it: each new release then costs only the classes that
+    actually differ. Mixin classes stay in their adapter (the mixin package). A group of adapters shares a class only if
+    the classes it references resolve to the same place for all of them; package-private access becomes public, since
+    shared classes and their users no longer share a package.
+    """
+    from classfile import ClassFile
+    namespaces = sorted({a['namespace'] for v in adapters.values() for a in (v if isinstance(v, list) else [v])})
+    plain = {}  # (ns, rel) -> data, rel like 'minecraft/ModPack$1' (no .class)
+    for ns in namespaces:
+        prefix = PKG + ns + '/'
+        for n, data in merged.items():
+            if n.startswith(prefix) and n.endswith('.class'):
+                plain[(ns, n[len(prefix):-6])] = data
+
+    def own_refs(ns, data):
+        """References to this adapter's own classes, as (is_mixin, rel), and a hash of the whole class with them
+        normalized (so identical code in two adapters hashes the same)."""
+        refs = set()
+
+        def norm(s):
+            def sub(m):
+                if m.group(2).decode() != ns:
+                    return m.group(0)
+                refs.add((bool(m.group(1)), m.group(3).decode().replace('.', '/')))
+                return b'@' + (m.group(1) or b'') + b'NS@/' + m.group(3)
+            return _REF.sub(sub, s)
+        normalized = ClassFile(data).write(rename=norm)
+        return refs, hashlib.sha1(normalized).hexdigest()
+
+    units = {}  # (ns, unit) -> [rel]
+    info = {}  # (ns, rel) -> (refs, hash)
+    for (ns, rel), data in plain.items():
+        units.setdefault((ns, _unit(rel)), []).append(rel)
+        info[(ns, rel)] = own_refs(ns, data)
+    unit_hash = {k: hashlib.sha1(''.join(sorted(r + info[(k[0], r)][1] for r in rels)).encode()).hexdigest()
+                 for k, rels in units.items()}
+    # Initial groups: same unit, same normalized content.
+    group_of = {}
+    for (ns, u), h in unit_hash.items():
+        group_of[(ns, u)] = (u, h)
+
+
+    # Refine: members of a group must resolve every referenced class to the same place.
+    while True:
+        members = {}
+        for k, g in group_of.items():
+            members.setdefault(g, []).append(k[0])
+        changed = False
+        loc_cache = {}
+        def loc(ns, m, rel):
+            key = (ns, m, rel)
+            if key not in loc_cache:
+                if m:
+                    loc_cache[key] = ('own', ns)
+                else:
+                    g = group_of.get((ns, _unit(rel)))
+                    loc_cache[key] = ('shared', g) if g and len(members[g]) > 1 else ('own', ns)
+            return loc_cache[key]
+        new = {}
+        for (ns, u), g in group_of.items():
+            refs = set()
+            for rel in units[(ns, u)]:
+                refs |= info[(ns, rel)][0]
+            sig = tuple(sorted((m, rel, loc(ns, m, rel)) for m, rel in refs if _unit(rel) != u or m))
+            new[(ns, u)] = (g, sig)
+        if len(set(new.values())) != len(set(group_of.values())):
+            changed = True
+        group_of = {k: v for k, v in new.items()}
+        if not changed:
+            break
+    members = {}
+    for k, g in group_of.items():
+        members.setdefault(g, []).append(k[0])
+    shared_ids = {g: i for i, g in enumerate(sorted((g for g, ms in members.items() if len(ms) > 1), key=repr))}
+
+    def target(ns, is_mixin, rel):
+        if is_mixin:
+            return None
+        g = group_of[(ns, _unit(rel))]
+        return f'shared{shared_ids[g]}' if g in shared_ids else None
+
+    def rewrite(ns, data):
+        def ren(s):
+            def sub(m):
+                if m.group(2).decode() != ns:
+                    return m.group(0)
+                rel = m.group(3).decode().replace('.', '/')
+                t = target(ns, bool(m.group(1)), rel)
+                if t is None:
+                    return m.group(0)
+                sep = m.group(0)[3:4]  # '/' or '.'
+                return m.group(0)[:m.start(2) - m.start(0)] .replace(b'adapters' + sep, b'') + t.encode() + sep + m.group(3)
+            return _REF.sub(sub, s)
+        return ClassFile(data).write(rename=ren, publicize=True)
+
+    moved = 0
+    written = set()
+    for ns in namespaces:
+        for n in [n for n in merged if n.endswith('.class') and (n.startswith(PKG + ns + '/') or n.startswith(PKG + 'adapters/' + ns + '/'))]:
+            data = merged[n]
+            if n.startswith(PKG + ns + '/'):
+                rel = n[len(PKG + ns + '/'):-6]
+                t = target(ns, False, rel)
+                if t is not None:
+                    del merged[n]
+                    dest = PKG + t + '/' + rel + '.class'
+                    if dest not in written:
+                        merged[dest] = rewrite(ns, data)
+                        written.add(dest)
+                    moved += 1
+                    continue
+            merged[n] = rewrite(ns, data)
+    return moved, len(written)
+
+
+def strip_test_hooks(merged, adapters):
+    """The release jar leaves out the client UI test hook (mc/uitest.py uses the -uitest jar)."""
+    for n in [n for n in merged if re.search(r'/client/(UiTest|MinecraftUiTestMixin)(\$[^/]*)?\.class$', n)]:
+        del merged[n]
+    for v in adapters.values():
+        for a in (v if isinstance(v, list) else [v]):
+            if 'client' in a:
+                a['client'] = [c for c in a['client'] if c != 'client.MinecraftUiTestMixin']
+
+
+def strip_local_variable_tables(merged):
+    """Drops local-variable debug tables (stack traces keep file names and line numbers); mixin classes are left alone."""
+    from classfile import ClassFile, DEBUG_LOCALS
+    for n in [n for n in merged if n.endswith('.class') and '/mc/adapters/' not in n]:
+        merged[n] = ClassFile(merged[n]).write(drop_code_attrs=DEBUG_LOCALS)
+
+
+def write_jar(path, entries):
+    tmp = path.with_suffix('.jar.part')
+    with zipfile.ZipFile(tmp, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+        for name in sorted(entries, key=lambda n: (n != 'META-INF/MANIFEST.MF', n)):
+            info = zipfile.ZipInfo(name, date_time=(1980, 2, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = 0o644 << 16
+            z.writestr(info, entries[name], compresslevel=9)
+    tmp.replace(path)
+
+
 def assemble():
     jars = [(p, read(p)) for p in inputs()]
     merged, owner = {}, {}
@@ -243,8 +411,12 @@ def assemble():
         text = re.sub(r'(?m)^loaderVersion=.*$', f'loaderVersion="{loader_version}"', text)
         text = re.sub(r'(?m)^versionRange=.*$', f'versionRange="{ranges}"', text)
         return text.encode()
-    merged['META-INF/mods.toml'] = toml('META-INF/mods.toml', FORGE_LOADER, 'forge')
-    merged['META-INF/neoforge.mods.toml'] = toml('META-INF/neoforge.mods.toml', NEOFORGE_LOADER, 'neoforge')
+    # NeoForge 1.20.4 reads mods.toml, so its releases (before 1.20.5) are listed there too.
+    by_loader['mods.toml'] = sorted(set(by_loader['forge']) | {r for r in by_loader['neoforge']
+                                                              if release_key(r) < (1, 20, 5)}, key=release_key)
+    by_loader['neoforge.mods.toml'] = [r for r in by_loader['neoforge'] if release_key(r) >= (1, 20, 5)]
+    merged['META-INF/mods.toml'] = toml('META-INF/mods.toml', FORGE_LOADER, 'mods.toml')
+    merged['META-INF/neoforge.mods.toml'] = toml('META-INF/neoforge.mods.toml', NEOFORGE_LOADER, 'neoforge.mods.toml')
     merged['META-INF/MANIFEST.MF'] = u26['META-INF/MANIFEST.MF']
     config = json.loads(u26[MIXINS])
     # Forge 1.17.1 ships Mixin 0.8.4; the oldest Java is 17.
@@ -252,17 +424,17 @@ def assemble():
     merged[MIXINS] = (json.dumps(config, indent=2) + '\n').encode()
     merged['pack.mcmeta'] = (json.dumps(PACK_MCMETA, indent=2) + '\n').encode()
 
-    tmp = OUT.with_suffix('.jar.part')
-    with zipfile.ZipFile(tmp, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as z:
-        for name in sorted(merged, key=lambda n: (n != 'META-INF/MANIFEST.MF', n)):
-            info = zipfile.ZipInfo(name, date_time=(1980, 2, 1, 0, 0, 0))
-            info.compress_type = zipfile.ZIP_DEFLATED
-            info.external_attr = 0o644 << 16
-            z.writestr(info, merged[name], compresslevel=9)
-    tmp.replace(OUT)
+    moved, stored = relink_shared_classes(merged, adapters)
+    print(f'shared classes: {moved} adapter copies stored as {stored}')
+    strip_local_variable_tables(merged)
+    # The UI test jar keeps the client test hook; the release jar leaves it out.
+    write_jar(OUT_UITEST, {**merged, ADAPTERS: (json.dumps(adapters, indent=2) + '\n').encode()})
+    strip_test_hooks(merged, adapters)
+    merged[ADAPTERS] = (json.dumps(adapters, indent=2) + '\n').encode()
+    write_jar(OUT, merged)
     namespaces = len({a['namespace'] for v in adapters.values() for a in (v if isinstance(v, list) else [v])})
     print(f'{OUT}: {OUT.stat().st_size} bytes, {namespaces} adapters for {len(adapters)} releases')
-    for loader, rs in by_loader.items():
+    for loader, rs in list(by_loader.items())[:3]:
         print(f'  {loader}: {", ".join(rs)}')
 
 

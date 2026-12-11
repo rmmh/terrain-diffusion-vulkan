@@ -195,7 +195,7 @@ def verify(target, args, reports):
     if not jar.exists():
         raise RuntimeError(f'{jar} is missing; run ./gradlew mcJars mcFabricJar (or pass --build)')
     root, launch = prepare(release, loader, java, args)
-    for stale in (root / 'mods').glob('terrain-diffusion-*.jar'):
+    for stale in (root / 'mods').glob('*.jar'):  # only our jar is ever installed; clear copies under any name
         stale.unlink()
     shutil.copy2(jar, root / 'mods' / jar.name)
     log_path = reports / f'loom-{release}-{loader}.log'
