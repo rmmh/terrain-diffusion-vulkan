@@ -56,6 +56,7 @@ public final class NnSelfTest {
             opsFactory = () -> {
                 var m = com.github.xandergos.terraindiffusionmc.nn.mtl.MetalOps.create();
                 System.out.println("Metal device: " + m.deviceName() + ", GEMM: " + m.gemmKind());
+                System.out.println("Metal details: " + m.deviceDetails());
                 return m;
             };
         } else {

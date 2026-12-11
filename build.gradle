@@ -138,6 +138,56 @@ tasks.register('explorer', JavaExec) {
     args((project.findProperty('explorerArgs') ?: '').toString().split(' ').findAll { it })
 }
 
+// Self-contained inference benchmark (nn/NnBench.java), buildable from a fresh clone with only a JDK 17-24:
+//   ./gradlew nnBenchJar   -> build/libs/terrain-diffusion-nnbench.jar, then: java -jar terrain-diffusion-nnbench.jar
+//   ./gradlew nnBench [-PnnBenchArgs="--quick"]   builds and runs it
+// The jar holds the core's nn classes, gson/slf4j-api/JNA, the Metal kernels, LWJGL's MoltenVK (Apache 2.0, for the
+// Vulkan backend on macOS) and the ONNX Runtime reference cases (src/nnbench/ref, from tools/nn/make_reference.py).
+// The pinned weights are downloaded on its first run. Vulkan shaders are included when glslc is on the PATH.
+def glslcAvailable = ['sh', '-c', 'command -v glslc'].execute().waitFor() == 0
+configurations {
+    nnBenchNatives { transitive = false }
+}
+dependencies {
+    nnBenchNatives 'org.lwjgl:lwjgl-vulkan:3.3.6:natives-macos-arm64'
+    nnBenchNatives 'org.lwjgl:lwjgl-vulkan:3.3.6:natives-macos'
+}
+def nnBenchJar = tasks.register('nnBenchJar', Jar) {
+    description = 'Builds build/libs/terrain-diffusion-nnbench.jar, a self-contained inference benchmark'
+    dependsOn compileJava, generateModelAssetManifest
+    if (glslcAvailable) dependsOn compileShaders
+    else logger.lifecycle('nnBenchJar: glslc not found, so the jar has no Vulkan shaders (Vulkan runs will fail)')
+    archiveFileName = 'terrain-diffusion-nnbench.jar'
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    manifest { attributes('Main-Class': 'com.github.xandergos.terraindiffusionmc.nn.NnBench') }
+    from(sourceSets.main.output.classesDirs) {
+        include 'com/github/xandergos/terraindiffusionmc/nn/**'
+        include 'com/github/xandergos/terraindiffusionmc/Logs*'
+    }
+    from('src/main/resources') { include 'terrain-diffusion-mc/metal/**' }
+    if (glslcAvailable) from(generatedShaderDirectory)
+    from(generatedManifestFile)
+    from('src/nnbench/ref') {
+        include '*.bin'
+        into 'nnbench/ref'
+    }
+    from({ configurations.runtimeClasspath.filter { it.name ==~ /(gson|slf4j-api|jna)-.*\.jar/ }.collect { zipTree(it) } }) {
+        exclude 'META-INF/*.SF', 'META-INF/*.RSA', 'META-INF/*.DSA', 'META-INF/MANIFEST.MF', 'module-info.class',
+                'META-INF/versions/*/module-info.class'
+    }
+    from({ configurations.nnBenchNatives.collect { zipTree(it) } }) {
+        include 'macos/**'
+    }
+}
+tasks.register('nnBench', JavaExec) {
+    description = 'Builds and runs the self-contained inference benchmark: -PnnBenchArgs="--quick"'
+    dependsOn nnBenchJar
+    classpath = files(nnBenchJar.flatMap { it.archiveFile })
+    mainClass = 'com.github.xandergos.terraindiffusionmc.nn.NnBench'
+    workingDir = layout.buildDirectory.get().asFile
+    args((project.findProperty('nnBenchArgs') ?: '').toString().split(' ').findAll { it })
+}
+
 task pipelineTest(type: JavaExec, dependsOn: compileJava) {
     classpath = sourceSets.main.runtimeClasspath
     mainClass = 'com.github.xandergos.terraindiffusionmc.pipeline.PipelineTest'

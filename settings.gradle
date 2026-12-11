@@ -15,7 +15,8 @@ rootProject.name = 'terrain-diffusion-vulkan'
 // Loom sets up each release's game at configuration time, so the subprojects are left out when only core tasks
 // were asked for (mc/build.py runs `compileShaders generateModelAssetManifest`). -Pmc=1.20.1-forge,1.21.1-neoforge
 // selects some of them; -Pmc=none none.
-def coreTasks = ['compileShaders', 'generateModelAssetManifest', 'nnTest', 'ortBench', 'explorer', 'pipelineTest']
+def coreTasks = ['compileShaders', 'generateModelAssetManifest', 'nnTest', 'ortBench', 'explorer', 'pipelineTest',
+                 'nnBenchJar', 'nnBench']
 def requested = gradle.startParameter.taskNames.collect { it.replaceFirst('^:', '') }
 def selection = gradle.startParameter.projectProperties.get('mc')
 def coreOnly = !requested.isEmpty() && requested.every { coreTasks.contains(it) || it.startsWith('-') }

@@ -342,6 +342,28 @@ public final class MetalOps implements Ops, AutoCloseable {
         return deviceName;
     }
 
+    /** Device capabilities, for benchmark reports. */
+    public String deviceDetails() {
+        Pointer pool = Objc.poolPush();
+        try {
+            StringBuilder fam = new StringBuilder();
+            for (int f = 1006; f <= 1012; f++) {
+                if (Objc.sendBool(device, "supportsFamily:", (long) f)) fam.append(fam.isEmpty() ? "" : " ").append("Apple").append(f - 1000);
+            }
+            for (int f = 5001; f <= 5003; f++) {
+                if (Objc.sendBool(device, "supportsFamily:", (long) f)) fam.append(" Metal").append(f - 4998);
+            }
+            return String.format("families [%s], unified memory %s, recommended working set %d MB, max buffer %d MB, "
+                            + "threadgroup memory %d KB, conv layout %s",
+                    fam, Objc.sendBool(device, "hasUnifiedMemory"),
+                    Objc.sendLong(device, "recommendedMaxWorkingSetSize") >> 20,
+                    Objc.sendLong(device, "maxBufferLength") >> 20,
+                    Objc.sendLong(device, "maxThreadgroupMemoryLength") >> 10, nhwc ? "NHWC fp16" : "NCHW fp32");
+        } finally {
+            Objc.poolPop(pool);
+        }
+    }
+
     /** The conv implementation, for logs. */
     public String gemmKind() {
         return nhwc ? "matmul2d NHWC fp16 (MSL 4)" : msl4 ? "matmul2d im2col (MSL 4)" : "simdgroup_matrix (MSL 3)";

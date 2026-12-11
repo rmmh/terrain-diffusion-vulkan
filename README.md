@@ -139,6 +139,12 @@ Model repositories and revisions are pinned in `gradle.properties` (`nn_model_*`
 - `mc/`: per-version adapters, data generation and the multi-loader build. See [mc/README.md](mc/README.md).
 - `./gradlew nnTest -PnnArgs="<models dir> <reference dir> cpu|cpu-blas|vulkan[-nv2|-khr|-f32]|metal [cases...]"` checks a
   backend against ONNX Runtime reference outputs (`tools/nn/make_reference.py`) and times it.
+- `./gradlew nnBench` (or `./gradlew nnBenchJar`, then `java -jar build/libs/terrain-diffusion-nnbench.jar`) is a
+  self-contained benchmark that needs only a JDK 17+ on a fresh clone. It downloads the pinned weights (1.1 GB,
+  cached), runs every backend the machine supports against the bundled references (on macOS: Metal NHWC, NCHW and
+  MSL 3, Vulkan on the bundled MoltenVK, CPU with and without BLAS), and writes a report with hardware, OS, GPU and
+  power details to `nnbench-*.txt`. `--quick` skips the CPU and profiling runs; Vulkan shaders need `glslc` at
+  build time.
 - `tools/server_smoke_test.sh <server dir> <mod jar>` runs an end-to-end test on a dedicated server in under a
   minute; `mc/verify.py` and `mc/loom/verify.py` do the same across releases and loaders.
 
