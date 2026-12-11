@@ -62,6 +62,30 @@ scale 2 or 3.
 Servers create new worlds from the `world.*` keys in the config file (see below). Set `level-type` to
 `terrain-diffusion-mc:terrain_diffusion` in `server.properties`.
 
+## Terrain generation
+
+The world generation differs substantially from the original mod's. The model supplies only the terrain shape and
+the climate; everything else is vanilla:
+
+- **Vanilla worldgen on top.** Each release's worldgen data is derived from its own vanilla data
+  (`mc/datagen.py`), replacing only the terrain shape and the climate inputs of the noise router. Vanilla caves,
+  aquifers, ore veins, surface rules, features and structures all apply, and follow the generated terrain.
+- **Vanilla biomes from real climate.** The model's temperature, precipitation and elevation are mapped onto the
+  temperature, humidity, continentalness and erosion parameters of vanilla's multi-noise biome source
+  (`world/VanillaClimate.java`). Vanilla then picks every biome, cave biomes included: snowy below 0 °C, hot
+  above 24 °C, swamps on flat wet lowlands, peaks on the highest mountains. A share of vanilla's climate noise is
+  blended in for local variety.
+- **Coasts and islands.** Land starts one block above the water, and shorelines fall in vanilla's coast band, so
+  they get beaches or stony shores. Remote islands rising from deep ocean become mushroom fields.
+- **Per-world settings.** Continent and climate-zone size, ocean coverage, temperature and precipitation shifts,
+  and how closely the model follows its large-scale maps are all adjustable per world (Customize, or `world.*` on
+  servers). The defaults reproduce the model's own configuration.
+- **Cheap biome searches.** Stronghold placement, `/locate biome` and cartographer maps take their climate from the
+  coarse model only, so they don't run the full pipeline across huge areas.
+
+Minecraft 1.17.1 has no noise router, so it uses a custom generator and the hand-written rules in
+[`BiomeClassifier.java`](src/main/java/com/github/xandergos/terraindiffusionmc/pipeline/BiomeClassifier.java).
+
 ## Terrain explorer
 
 `/td-explore` prints a link (default `http://localhost:19802`) to a map of the world in your browser. Click the
@@ -117,14 +141,6 @@ Model repositories and revisions are pinned in `gradle.properties` (`nn_model_*`
   backend against ONNX Runtime reference outputs (`tools/nn/make_reference.py`) and times it.
 - `tools/server_smoke_test.sh <server dir> <mod jar>` runs an end-to-end test on a dedicated server in under a
   minute; `mc/verify.py` and `mc/loom/verify.py` do the same across releases and loaders.
-
-## Changing biomes
-
-The model produces elevation and four climate variables; hand-written rules turn those into Minecraft biomes. The
-whole classifier is
-[`BiomeClassifier.java`](src/main/java/com/github/xandergos/terraindiffusionmc/pipeline/BiomeClassifier.java), about
-250 lines. The terrain is far more varied than the biome assignment, so this is the easiest place to improve
-results.
 
 ## License
 
