@@ -5,12 +5,14 @@ import com.github.xandergos.terraindiffusionmc.nn.Ops;
 import com.github.xandergos.terraindiffusionmc.nn.UNet;
 import com.github.xandergos.terraindiffusionmc.nn.cpu.Blas;
 import com.github.xandergos.terraindiffusionmc.nn.cpu.CpuOps;
+import com.github.xandergos.terraindiffusionmc.nn.mtl.MetalOps;
 import com.github.xandergos.terraindiffusionmc.nn.vk.VulkanOps;
 import com.github.xandergos.terraindiffusionmc.Logs;
 import org.slf4j.Logger;
 
 /**
- * Process-wide neural network backend: Vulkan compute when available, otherwise the CPU backend (Java, with its
+ * Process-wide neural network backend: Metal on macOS, Vulkan compute elsewhere (or on a Mac where Metal fails),
+ * otherwise the CPU backend (Java, with its
  * GEMMs on a system BLAS when one is available: see {@code inference.cpu_blas}).
  * All access is serialized; in practice inference runs on the single terrain-diffusion inference thread.
  */
@@ -30,7 +32,20 @@ public final class InferenceBackend {
 
     private static void init() {
         String device = TerrainDiffusionConfig.inferenceDevice();
-        if (!device.equals("cpu")) {
+        if (device.equals("metal") || (device.equals("auto") && com.sun.jna.Platform.isMac())) {
+            try {
+                MetalOps m = MetalOps.create();
+                ops = m;
+                description = "Metal: " + m.deviceName() + ", " + m.gemmKind();
+            } catch (Throwable t) {
+                if (device.equals("metal")) {
+                    throw new IllegalStateException("inference.device=metal but Metal is unavailable: " + t
+                            + ". Set inference.device=auto to fall back to Vulkan or the CPU.", t);
+                }
+                LOG.warn("Metal unavailable ({}); trying Vulkan", t.toString());
+            }
+        }
+        if (ops == null && !device.equals("cpu") && !device.equals("metal")) {
             try {
                 // macOS: a MoltenVK copied out of Minecraft's LWJGL natives jar goes here (see VulkanDevice).
                 com.github.xandergos.terraindiffusionmc.nn.vk.VulkanDevice.setNativeCacheDir(
@@ -91,6 +106,9 @@ public final class InferenceBackend {
         Ops o = ops();
         if (o instanceof VulkanOps v) {
             v.prepare(model, weightCache);
+            model.releaseHostWeights();
+        } else if (o instanceof MetalOps m) {
+            m.prepare(model);
             model.releaseHostWeights();
         } else if (o instanceof CpuOps c) {
             c.prepare(model);

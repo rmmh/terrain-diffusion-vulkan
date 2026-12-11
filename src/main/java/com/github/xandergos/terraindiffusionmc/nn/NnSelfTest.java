@@ -16,7 +16,7 @@ import java.util.function.Supplier;
  * Development harness: runs each model on reference inputs, compares against reference outputs
  * (produced by ONNX Runtime) and reports timings.
  *
- * <p>Usage: {@code NnSelfTest <modelsDir> <refDir> <cpu|cpu-blas|vulkan[-auto|-f32|-khr|-nv2]> [cases...] [--iters N]}
+ * <p>Usage: {@code NnSelfTest <modelsDir> <refDir> <cpu|cpu-blas|vulkan[-auto|-f32|-khr|-nv2]|metal> [cases...] [--iters N]}
  * where a case is a model name or {@code <model>_<variant>} (e.g. {@code base_b4}).
  * where modelsDir contains {@code <name>_model/config.json} and safetensors, and refDir contains
  * {@code <name>.bin} files: int32 count, then per array int32 ndim, int32 dims[], float32 data.
@@ -52,8 +52,14 @@ public final class NnSelfTest {
             // vulkan | vulkan-auto | vulkan-f32 | vulkan-khr | vulkan-nv2
             String path = backend.contains("-") ? backend.substring(backend.indexOf('-') + 1) : "auto";
             opsFactory = () -> vulkanOps(path);
+        } else if (backend.equals("metal")) {
+            opsFactory = () -> {
+                var m = com.github.xandergos.terraindiffusionmc.nn.mtl.MetalOps.create();
+                System.out.println("Metal device: " + m.deviceName() + ", GEMM: " + m.gemmKind());
+                return m;
+            };
         } else {
-            throw new IllegalArgumentException("backend: cpu | cpu-blas | vulkan[-auto|-f32|-khr|-nv2]");
+            throw new IllegalArgumentException("backend: cpu | cpu-blas | vulkan[-auto|-f32|-khr|-nv2] | metal");
         }
         Ops ops = opsFactory.get();
         boolean allOk = true;
@@ -97,6 +103,10 @@ public final class NnSelfTest {
             if (ops instanceof com.github.xandergos.terraindiffusionmc.nn.vk.VulkanOps v
                     && Boolean.getBoolean("terraindiffusion.vulkan.profile")) {
                 System.out.print(v.profileReport(12));
+            }
+            if (ops instanceof com.github.xandergos.terraindiffusionmc.nn.mtl.MetalOps m
+                    && Boolean.getBoolean("terraindiffusion.metal.profile")) {
+                System.out.print(m.profileReport(12));
             }
             if (ops instanceof AutoCloseable c) c.close();
         }

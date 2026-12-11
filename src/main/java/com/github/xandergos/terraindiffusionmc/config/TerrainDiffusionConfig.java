@@ -30,13 +30,14 @@ public final class TerrainDiffusionConfig {
     }
 
     /**
-     * Inference device: "auto" (Vulkan GPU, falling back to CPU), "vulkan" (fail if Vulkan is unusable)
+     * Inference device: "auto" (Metal on macOS, else Vulkan, falling back to CPU), "metal" / "vulkan" (fail if
+     * unusable)
      * or "cpu". Any other value is treated as "auto".
      */
     public static String inferenceDevice() {
         String device = readString("inference.device", "auto");
         return switch (device) {
-            case "vulkan", "cpu" -> device;
+            case "metal", "vulkan", "cpu" -> device;
             default -> "auto";
         };
     }

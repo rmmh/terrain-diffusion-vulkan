@@ -1,6 +1,65 @@
-# macOS: the Vulkan backend on MoltenVK
+# macOS: native Metal backend, and the Vulkan backend on MoltenVK
 
-Status (2026-12-10): checklist steps 1–3 and 5 pass on an Apple M5 (results below). Step 4, a real game client,
+**On macOS `inference.device=auto` now uses the native Metal backend** (`nn/mtl/MetalOps`). That covers clients,
+dedicated servers and every Minecraft version, and needs no MoltenVK. If Metal fails, `auto` tries Vulkan
+(MoltenVK, below), then the CPU. `inference.device=metal` or `vulkan` picks one backend and fails instead of
+falling back.
+
+## Metal backend
+
+- **No native code is shipped.** `nn/mtl/Objc.java` calls the Objective-C runtime through JNA. `objc_msgSend` is
+  called with each method's real argument types, which is correct on arm64 and x86-64.
+- **Kernels.** `src/main/resources/terrain-diffusion-mc/metal/ops.metal` is compiled at runtime by the Metal
+  framework: MSL 4.0 when the device supports `MTLGPUFamilyMetal4`, else MSL 3.0. No Xcode is needed anywhere.
+- **Plans.** The record/replay plan is the same as VulkanOps. Memory is unified, so inputs are written straight
+  into a shared buffer and outputs read straight from the arena.
+- **Convolution** (activations stay fp32; the GEMM operands are fp16, accumulated in fp32):
+  - im2col to fp16 over a pixel chunk of the whole batch, one thread per (input channel, pixel);
+  - GEMM with Metal 4 `matmul2d` (the GPU's matrix units, i.e. the M5's per-core neural accelerators), or
+    `simdgroup_matrix` on MSL 3;
+  - the fused epilogue (mod-SiLU or the residual mp-sum with clip).
+  - Weights are fp16 `[cout→64][K→32]`, zero-padded.
+  - A conv is split into pixel chunks when its im2col + GEMM scratch would exceed
+    `terraindiffusion.metal.scratchMB` (128).
+- **Other kernels** are direct ports of the fp32 GLSL: pixelnorm, resample, modulation and attention.
+- **Properties:**
+  - `-Dterraindiffusion.metal.msl4=false` forces the `simdgroup_matrix` path;
+  - `-Dterraindiffusion.metal.profile=true` uses one command buffer per dispatch and reports GPU time by kernel.
+
+**Results** on the M5. Times are ms, min of 8 runs, with the other columns from the back-to-back runs below.
+Accuracy is relRMS against ORT.
+
+| case | Metal, matmul2d | relRMS | Metal, simdgroup_matrix | MoltenVK F32 | Accelerate |
+|---|---|---|---|---|---|
+| coarse | 5.1 | 3.1e-4 | 9.5 | 19.2 | 20 |
+| base_b1 | 32.8 | 6.1e-4 | 75.0 | 151 | 193 |
+| base B=3 | 89.7 | 5.4e-4 | 192.7 | 429 | 503 |
+| base_b4 | 122.6 | 3.5e-4 | 252.7 | 567 | 633 |
+| decoder | 93.5 | 1.2e-3 | 150.8 | 263 | 346 |
+
+- **Speed:** 2.8–4.8× MoltenVK. The first run of a plan takes about 0.4 s for base, against about 2.2 s on
+  MoltenVK. Weight upload (fp16 conversion) takes 260 ms for base.
+- **Accuracy** is in the range of the Linux fp16 tensor-core paths.
+- **Where the time goes** (base B=3): GEMM 70 ms (small low-resolution layers underfill the GPU), im2col 22 ms,
+  epilogue 7 ms. On the decoder, im2col is 42 of 96 ms.
+- **Next steps:** an implicit GEMM (im2col into threadgroup tensors feeding `matmul2d`, epilogue on the cooperative
+  destination tensor) would remove most of the im2col and epilogue traffic.
+- **Smoke test:** `mc/verify.py` with a 26.4 Fabric dedicated server on the Mac passes in 11.0 s (4 chunks in
+  3.1 s), log `Terrain diffusion inference backend: Metal: Apple M5, matmul2d (MSL 4)`. The RTX 5070 Ti box
+  took 16.5 s.
+- **GEMM microbenchmark** (384×12288×3456, the largest base conv; `matmul2d` used without im2col):
+
+  | kernel | ms | TFLOPS |
+  |---|---|---|
+  | MoltenVK `conv_f32` (as a conv) | 35 | 0.9 |
+  | `simdgroup_matrix` fp32 | 85.7 | 0.38 |
+  | `simdgroup_matrix` fp16 | 8.4 | 3.9 |
+  | `matmul2d` fp32 | 11.7 | 2.8 |
+  | `matmul2d` fp16 | 3.5 | 9.4 |
+
+## Vulkan on MoltenVK (fallback)
+
+Status (2026-12-10): MoltenVK checklist steps 1–3 and 5 pass on an Apple M5 (results below). Step 4, a real game client,
 is still to do; the MoltenVK-from-the-jar path it relies on was checked outside the game.
 
 ## How it works
