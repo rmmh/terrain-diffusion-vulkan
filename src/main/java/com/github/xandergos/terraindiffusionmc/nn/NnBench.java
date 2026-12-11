@@ -216,7 +216,7 @@ public final class NnBench {
         JsonObject assets;
         try (InputStream in = NnBench.class.getResourceAsStream("/model-assets-manifest.json")) {
             if (in == null) throw new IllegalStateException("model-assets-manifest.json missing from the jar");
-            assets = JsonParser.parseReader(new InputStreamReader(in, StandardCharsets.UTF_8)).getAsJsonObject()
+            assets = new JsonParser().parse(new InputStreamReader(in, StandardCharsets.UTF_8)).getAsJsonObject() // gson 2.8.0 (1.17.1)
                     .getAsJsonObject("assets");
         }
         for (String m : MODELS) {
