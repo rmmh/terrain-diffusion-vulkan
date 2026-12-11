@@ -11,7 +11,8 @@
     "CommandsMixin",
     "PacksMixin",
     "PacksAccess",
-    "BiomeMixin"
+    "BiomeMixin",
+    "FillBoundMixin"
   ],
   "client": [
     "client.ClientLanguageMixin",
