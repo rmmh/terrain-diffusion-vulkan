@@ -111,10 +111,10 @@ def client(version, offline):
 
 
 def gradle_outputs():
-    """Shaders (glslc) and the model asset manifest are produced by the Gradle build; reuse them."""
+    """Shaders (glslc), the model asset manifest and the bundled small model assets come from the Gradle build."""
     env = dict(os.environ, JAVA_HOME=os.environ.get('TD_GRADLE_JAVA_HOME', '/usr/lib/jvm/java-21-openjdk'))
     run([ROOT / 'gradlew', '-q', '--console=plain', 'compileShaders', 'generateModelAssetManifest'], cwd=ROOT, env=env)
-    return ROOT / 'build/generated/shaders', ROOT / 'build/generated/model-assets/model-assets-manifest.json'
+    return ROOT / 'build/generated/shaders', ROOT / 'build/generated/model-assets'
 
 
 def template(text, extra):
@@ -226,7 +226,7 @@ def build(offline=False, javac='javac'):
         (classes / relative).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(path, classes / relative)
     shutil.copytree(shaders, classes, dirs_exist_ok=True)
-    shutil.copy2(manifest, classes / manifest.name)
+    shutil.copytree(manifest, classes, dirs_exist_ok=True)  # manifest and bundled small model assets
     for path in (MC / 'src/resources').rglob('*'):
         if path.is_file() and path.name != 'manifest.mf':
             relative = path.relative_to(MC / 'src/resources')

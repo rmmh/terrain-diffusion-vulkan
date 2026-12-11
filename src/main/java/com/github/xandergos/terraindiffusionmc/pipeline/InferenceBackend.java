@@ -31,6 +31,7 @@ public final class InferenceBackend {
     }
 
     private static void init() {
+        com.github.xandergos.terraindiffusionmc.nn.Int8Weights.setEnabled(TerrainDiffusionConfig.int8Weights());
         String device = TerrainDiffusionConfig.inferenceDevice();
         if (device.equals("metal") || (device.equals("auto") && com.sun.jna.Platform.isMac())) {
             try {

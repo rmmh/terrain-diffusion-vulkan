@@ -146,10 +146,17 @@ public final class UNet {
      *                 backend that uploads them from its own prepared-weight cache.
      */
     public static UNet load(String name, Path configJson, Path safetensors, boolean convData) throws IOException {
+        return load(name, configJson, Safetensors.open(safetensors), convData);
+    }
+
+    /** As {@link #load(String, Path, Path, boolean)}, from an open file (or one model's view of a bundle). */
+    public static UNet load(String name, Path configJson, Safetensors st, boolean convData) throws IOException {
         SKIP_CONV_DATA.set(!convData);
+        QuantSim.MODEL.set(name);
         try {
-            return new UNet(name, UNetConfig.load(configJson), Safetensors.open(safetensors));
+            return new UNet(name, UNetConfig.load(configJson), st);
         } finally {
+            QuantSim.MODEL.remove();
             SKIP_CONV_DATA.remove();
         }
     }
@@ -225,6 +232,13 @@ public final class UNet {
         int[] expected = k == 0 ? new int[]{cout, cin} : new int[]{cout, cin, k, k};
         checkShape(st, key, expected);
         if (SKIP_CONV_DATA.get()) return new ConvWeight(key, cout, cin, k, null);
+        if (Int8Weights.isExported(st)) {
+            // Already folded: int8 with per-group scales, or plain (fp16) for the layers kept at full precision.
+            float[] data = st.has(key + Int8Weights.SCALE_SUFFIX)
+                    ? Int8Weights.dequantize(cout, cin, k * k, st.readInt8(key), st.read(key + Int8Weights.SCALE_SUFFIX))
+                    : st.read(key);
+            return new ConvWeight(key, cout, cin, k, data);
+        }
         float[] raw = st.read(key);
         return new ConvWeight(key, cout, cin, k, ConvWeight.foldMp(raw, cin * k * k, gain));
     }

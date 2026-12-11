@@ -40,6 +40,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class ModelAssetManager {
     private static final Logger LOG = Logs.get(ModelAssetManager.class);
     private static final String MANIFEST_RESOURCE_PATH = "/model-assets-manifest.json";
+    /** All three models' weights, mostly int8 (WeightExport), from this project's GitHub release. */
+    public static final String WEIGHTS_BUNDLE = "terrain-diffusion-weights-int8.safetensors";
     private static final long PROGRESS_LOG_THRESHOLD_BYTES = 100L * 1024L * 1024L;
     private static Path modelDirectory() {
         return Platform.gameDir().resolve("terrain-diffusion-vulkan-models");
@@ -69,18 +71,46 @@ public final class ModelAssetManager {
                 String offlineHelpUrl = buildOfflineHelpUrl(manifest);
                 boolean shouldValidatePreExistingModels = TerrainDiffusionConfig.validateModel();
                 LOG.info("Preparing terrain diffusion model assets in {}", modelDirectory());
+                // The weights: one int8 bundle (default), or with inference.int8_weights=false the original per-model
+                // full-precision files. Assets without a variant are always needed.
+                String variant = TerrainDiffusionConfig.int8Weights() ? "int8" : "full";
                 for (Map.Entry<String, ManifestAsset> assetEntry : manifest.assets.entrySet()) {
                     String fileName = assetEntry.getKey();
                     ManifestAsset assetMetadata = assetEntry.getValue();
+                    if (assetMetadata.variant != null && !assetMetadata.variant.equals(variant)) continue;
                     Path localAssetPath = modelDirectory().resolve(fileName);
                     ensureSingleAsset(localAssetPath, assetMetadata, manifest.revision, offlineHelpUrl, shouldValidatePreExistingModels);
                 }
+                if (variant.equals("int8") && shouldValidatePreExistingModels) deleteReplacedAssets(manifest);
                 LOG.info("Terrain diffusion model assets ready");
                 READY.set(true);
             } catch (RuntimeException runtimeException) {
                 throw runtimeException;
             } catch (Exception exception) {
                 throw new IllegalStateException("Failed to prepare terrain diffusion model assets", exception);
+            }
+        }
+    }
+
+    /** The int8 weights bundle (all three models), or null when the per-model files are used instead. */
+    public static Path weightsBundle() {
+        if (!TerrainDiffusionConfig.int8Weights()) return null;
+        Path bundle = modelDirectory().resolve(WEIGHTS_BUNDLE);
+        return Files.isRegularFile(bundle) ? bundle : null;
+    }
+
+    /** Full-precision downloads (earlier versions' default) the bundle replaces: 1.1 GB. */
+    private static void deleteReplacedAssets(ModelAssetManifest manifest) {
+        for (Map.Entry<String, ManifestAsset> e : manifest.assets.entrySet()) {
+            if (!"full".equals(e.getValue().variant)) continue;
+            Path p = modelDirectory().resolve(e.getKey());
+            try {
+                if (Files.deleteIfExists(p)) {
+                    LOG.info("Deleted '{}': replaced by {} (inference.int8_weights=false downloads it again)",
+                            e.getKey(), WEIGHTS_BUNDLE);
+                }
+            } catch (IOException ex) {
+                LOG.warn("Couldn't delete {}: {}", p, ex.toString());
             }
         }
     }
@@ -110,10 +140,33 @@ public final class ModelAssetManager {
                 LOG.info("Model asset '{}' already present and verified", localAssetPath.getFileName());
                 return;
             }
-            LOG.warn("Model asset '{}' hash mismatch. Re-downloading expected revision.", localAssetPath.getFileName());
+            LOG.warn("Model asset '{}' hash mismatch. Replacing it with the expected revision.", localAssetPath.getFileName());
             Files.delete(localAssetPath);
         }
+        if (assetMetadata.resource != null) {
+            writeBundledAsset(localAssetPath, assetMetadata);
+            return;
+        }
         downloadAndVerifyAsset(localAssetPath, assetMetadata, revision, offlineHelpUrl);
+    }
+
+    /** Small assets (configs, pipeline data) ship in the jar; written to the model directory like downloads. */
+    private static void writeBundledAsset(Path localAssetPath, ManifestAsset assetMetadata) throws IOException {
+        byte[] data;
+        try (InputStream in = ModelAssetManager.class.getResourceAsStream(assetMetadata.resource)) {
+            if (in == null) throw new IOException("Bundled model asset missing from the jar: " + assetMetadata.resource);
+            data = in.readAllBytes();
+        }
+        String hash = toHex(createSha256Digest().digest(data));
+        if (!hash.equalsIgnoreCase(assetMetadata.sha256)) {
+            throw new IOException("Bundled model asset " + assetMetadata.resource + " has hash " + hash
+                    + ", expected " + assetMetadata.sha256);
+        }
+        Path tmp = localAssetPath.resolveSibling(localAssetPath.getFileName() + ".tmp");
+        Files.write(tmp, data);
+        Files.move(tmp, localAssetPath, java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+        LOG.info("Wrote bundled model asset '{}'", localAssetPath.getFileName());
     }
 
     private static void downloadAndVerifyAsset(Path localAssetPath, ManifestAsset assetMetadata, String revision, String offlineHelpUrl) throws IOException, InterruptedException {
@@ -278,5 +331,9 @@ public final class ModelAssetManager {
         String sha256;
         long sizeBytes;
         String url;
+        /** Set for assets bundled in the jar: their classpath resource (no download). */
+        String resource;
+        /** "int8" (the weights bundle) or "full" (the original per-model weights); null: always needed. */
+        String variant;
     }
 }

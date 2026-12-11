@@ -70,6 +70,7 @@ public final class NnSelfTest {
                 // "<model>_<variant>" reference cases (e.g. base_b4) reuse the <model> weights.
                 String model = name.contains("_") ? name.substring(0, name.indexOf('_')) : name;
                 UNet net = UNet.loadDiffusersFolder(model, models.resolve(model + "_model"));
+                if (ops instanceof com.github.xandergos.terraindiffusionmc.nn.cpu.CpuOps c) c.prepare(net);
                 System.out.printf("%s: loaded in %d ms%n", name, (System.nanoTime() - t0) / 1_000_000);
                 List<float[]> arrays = new ArrayList<>();
                 List<int[]> shapes = new ArrayList<>();

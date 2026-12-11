@@ -1,47 +1,6 @@
 #version 450
-// Per-block embedding modulation (fp32 compute, fp16 output for fp16 activation arena).
+#extension GL_GOOGLE_include_directive : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #extension GL_EXT_shader_16bit_storage : require
-layout(local_size_x = 256) in;
-
-layout(std430, binding = 0) readonly buffer BufE { float embv[]; };      // [n][E]
-layout(std430, binding = 1) readonly buffer BufS { int segs[]; };        // [segments][2] = {start, len}
-layout(std430, binding = 2) readonly buffer BufW { float wt[]; };        // [E][rows]
-layout(std430, binding = 3) writeonly buffer BufO { float16_t outp[]; }; // [start*n + b*len + r]
-
-layout(push_constant) uniform PC { int n; int E; int rows; } pc;
-
-const int MAX_E = 2048;
-const int MAX_LEN = 1024;
-shared float e[MAX_E];
-shared float c[MAX_LEN];
-shared float red[256];
-
-void main() {
-    int seg = int(gl_WorkGroupID.x);
-    int b = int(gl_WorkGroupID.y);
-    int tid = int(gl_LocalInvocationID.x);
-    int start = segs[2 * seg], len = segs[2 * seg + 1];
-
-    for (int k = tid; k < pc.E; k += 256) e[k] = embv[b * pc.E + k];
-    barrier();
-
-    float ss = 0.0;
-    for (int r = tid; r < len; r += 256) {
-        float s = 0.0;
-        int col = start + r;
-        for (int k = 0; k < pc.E; k++) s += wt[k * pc.rows + col] * e[k];
-        s += 1.0;
-        c[r] = s;
-        ss += s * s;
-    }
-    red[tid] = ss;
-    barrier();
-    for (int stride = 128; stride > 0; stride >>= 1) {
-        if (tid < stride) red[tid] += red[tid + stride];
-        barrier();
-    }
-    float inv = 1.0 / sqrt(red[0] / float(len) + 1e-8);
-    int o = start * pc.n + b * len;
-    for (int r = tid; r < len; r += 256) outp[o + r] = float16_t(c[r] * inv);
-}
+#define F16
+#include "modulation.glsl"

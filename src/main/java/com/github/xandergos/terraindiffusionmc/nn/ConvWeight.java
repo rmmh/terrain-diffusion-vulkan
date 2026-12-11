@@ -22,6 +22,7 @@ public final class ConvWeight {
         this.cout = cout;
         this.cin = cin;
         this.k = k;
+        QuantSim.apply(name, cout, cin, k, data);
         this.data = data;
     }
 

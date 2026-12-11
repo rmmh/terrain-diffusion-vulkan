@@ -69,6 +69,11 @@ public final class TerrainDiffusionConfig {
         return readString("inference.cpu_blas", "auto");
     }
 
+    /** Store most model weights as int8 (expanded just before each conv): about 210 MB less GPU memory. */
+    public static boolean int8Weights() {
+        return readBoolean("inference.int8_weights", true);
+    }
+
     /** TCP port for the local terrain explorer HTTP server. */
     public static int explorerPort() {
         return readInt("explorer.port", DEFAULT_EXPLORER_PORT);

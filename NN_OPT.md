@@ -110,7 +110,7 @@ Semantics that are easy to get wrong (all handled in `nn/UNet.java`; verified ag
     `conv_cm_*` and `conv_common.glsl` read/write `float16_t` activations (accumulating and running epilogues in fp32),
     paired with `conv_splitk_reduce_f16.comp`, `modulation_f16.comp`, `pixelnorm_f16.comp`, `resample_f16.comp`, and
     `attention_f16.comp`. The `F32` path keeps the fp32 shaders for GPUs without 16-bit storage.
-- `tools/nn/`: `make_reference.py` (ORT reference generator), `flops.py`, `convert_fp16.py` (fp16 model repo).
+- `tools/nn/`: `make_reference.py` (ORT reference generator), `flops.py`. `./gradlew exportInt8Weights` writes the shipped weights.
   `src/verify/java/.../OrtCudaBench.java` is the CUDA baseline (`./gradlew ortBench`). `tools/server_smoke_test.sh` runs the end-to-end test.
 
 ## How to test and benchmark
@@ -184,6 +184,33 @@ Earlier history (base b3): 149 ms (fp32 v1) → 99 (NV2) → 75 (tap-major divis
   scoring, so select it with `-Dterraindiffusion.vulkan.device=llvmpipe`. The scoring would need a tweak to allow CPU-type devices when
   explicitly requested.
 
+## Int8 weights (`nn/Int8Weights.java`, `inference.int8_weights`, default on)
+
+Most conv weights are stored as int8 with one fp32 scale per 64 weights (symmetric absmax, groups along each output
+channel's tap-major K) and expanded to the conv's working precision just before each conv: Vulkan by `expand_i8.comp`
+into a temporary arena block (the largest layer, 21 MB, fits under the decoder's existing arena peak), the CPU into a
+reused scratch buffer (BLAS layout or straight into the Java kernel's packed layout). Metal doesn't do it yet.
+
+**What stays full precision**: the coarse model, the full-resolution (`512x512`) level, every `conv_skip`, and
+`out_conv`. Chosen by quantizing one layer at a time (`-Dterraindiffusion.weightQuant=int8g64,model=M,only=LAYER`,
+`nn/QuantSim.java`) and generating six 512x512 native windows of seed 1 (massif, coast, four others): the full-resolution
+skip convs cost up to 4.9 m RMS each (0.07M params), the input conv 4.6 m, `out_conv` 1.8 m, full-resolution residual
+convs up to 0.9 m; deep-level convs 0.13-0.26 m each; the whole decoder at most 0.34 m. int8 on the coarse model alone
+costs 29 m. Per-channel scales (no groups) and fp8 e4m3 are much worse; int4 (even g32, deepest level only) triples the
+error; MSE-optimal clipping makes int4 worse (outlier weights matter).
+
+**Shipped weights**: one bundle, `terrain-diffusion-weights-int8.safetensors` (345 MB, asset of the
+`models-int8-v1` release; `./gradlew exportInt8Weights`), holding all three models with conv weights pre-folded:
+int8 + scales as above, the other conv weights fp16 (coarse: fp32), `emb_linear` fp16 (int8 there doubles the error to
+3.0 m RMS, max 55 m), everything else fp32. The GPU keeps the modulation weights fp16 too (`modulation_w16*.comp`).
+GPU weight memory is about 322 MB (was about 570 MB with the modulation weights).
+
+**Result** (vs CPU fp32 over the six windows; 15 m per block at scale 2): fp16 1.153 m RMS, max 19.5 m; int8 1.502 m
+RMS, max 13.9 m, no column off by a block. Vulkan weights 512 MB -> 292 MB (base 457 -> 259, decoder 50 -> 28), arena
+unchanged at 108 MB. Speed (RTX 5070 Ti, NV2/KHR/F32): within -8..+5% per forward, mostly noise. CPU (5950X, 16
+threads, interleaved A/B): MKL base +14% at batch 1, +3% at batch 3, decoder +-0 (~1-2% per chunk; expansion ~38 ms
+per base forward); Java kernel base +4..9%, decoder +1..3% (expansion ~50 ms). CPU weight memory ~1.13 GB -> ~0.4 GB.
+
 ## Optimization TODO (rough priority)
 
 ### Vulkan
@@ -222,9 +249,10 @@ Earlier history (base b3): 149 ms (fp32 v1) → 99 (NV2) → 75 (tap-major divis
   `inference.vulkan_conv=auto|nv2|khr|f32`, `inference.cpu_threads`. `offload_models` is gone.
 - Assets: `build.gradle` `modelAssets` maps local file names (`<m>_model.config.json`, `<m>_model.safetensors`,
   `world_pipeline_config.json`, `pipeline_data.json`) to (repo, revision, path), from `gradle.properties` `nn_model_*`
-  and `pipeline_data_*`. The default is still the fp32 repo `xandergos/terrain-diffusion-30m`. **To ship fp16 (543 MB):**
-  run `tools/nn/convert_fp16.py`, upload the output folder to a HF repo, and point both property pairs at it.
-  The fp16 accuracy impact was measured (relRMS ≤ 1.2e-3 on every path).
+  and `pipeline_data_*`. The JSON assets are fetched at build time and bundled in the jar (`resource` in the manifest);
+  the base and decoder weights come from this repo's `nn_int8_release` (WeightExport output, `./gradlew
+  exportInt8Weights`, hashes in `gradle.properties`), with the original Hugging Face files as their `fullPrecision`
+  alternative (`inference.int8_weights=false`); the coarse weights still come from Hugging Face.
 - Build: one variant, `terrain-diffusion-vulkan-<ver>+<mc>.jar` of about 370 KB (was 400 MB with ONNX Runtime). ONNX Runtime is only in the
   `verify` source set (`./gradlew ortBench`). The DirectML jar, `CUDA_INSTALL.md` and the build-variant plumbing were removed.
 - End-to-end: `tools/server_smoke_test.sh <server dir> <jar>` (hard 55 s cap). Last run: server ready in 12 s (models loaded

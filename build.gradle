@@ -97,7 +97,7 @@ sourceSets.main.resources.srcDir(generatedShaderDirectory)
 processResources {
     dependsOn 'generateModelAssetManifest'
     dependsOn 'compileShaders'
-    from(generatedManifestFile) {
+    from(generatedManifestDirectory) {
         into ''
     }
 }
@@ -166,7 +166,7 @@ def nnBenchJar = tasks.register('nnBenchJar', Jar) {
     }
     from('src/main/resources') { include 'terrain-diffusion-mc/metal/**' }
     if (glslcAvailable) from(generatedShaderDirectory)
-    from(generatedManifestFile)
+    from(generatedManifestDirectory)
     from('src/nnbench/ref') {
         include '*.bin'
         into 'nnbench/ref'
@@ -188,6 +188,14 @@ tasks.register('nnBench', JavaExec) {
     args((project.findProperty('nnBenchArgs') ?: '').toString().split(' ').findAll { it })
 }
 
+// Small assets bundled in the jar (fetched and hash-checked at build time), not downloaded by the mod.
+def bundledAssets = ['coarse_model.config.json', 'base_model.config.json', 'decoder_model.config.json',
+                     'world_pipeline_config.json', 'pipeline_data.json'] as Set
+// The per-model weights above are the full-precision variant (inference.int8_weights=false). By default the mod
+// downloads one bundle of all three instead (WeightExport: folded, mostly int8) from this repo's release.
+def fullPrecisionAssets = ['coarse_model.safetensors', 'base_model.safetensors', 'decoder_model.safetensors'] as Set
+def int8Bundle = 'terrain-diffusion-weights-int8.safetensors'
+
 task pipelineTest(type: JavaExec, dependsOn: compileJava) {
     classpath = sourceSets.main.runtimeClasspath
     mainClass = 'com.github.xandergos.terraindiffusionmc.pipeline.PipelineTest'
@@ -196,10 +204,14 @@ task pipelineTest(type: JavaExec, dependsOn: compileJava) {
 
 tasks.register('generateModelAssetManifest') {
     inputs.property('modelAssets', modelAssets.toString())
-    outputs.file(generatedManifestFile)
+    inputs.property('int8Bundle', [project.nn_int8_release, project.nn_int8_bundle_sha256, project.nn_int8_bundle_size].toString())
+    outputs.dir(generatedManifestDirectory)
 
     doLast {
+        generatedManifestDirectory.deleteDir()
         generatedManifestDirectory.mkdirs()
+        File bundledDir = new File(generatedManifestDirectory, 'terrain-diffusion-mc/model-assets')
+        bundledDir.mkdirs()
         Map<String, List> siblingsBySource = [:]
         Map<String, Object> assetEntries = [:]
         modelAssets.each { String localName, List source ->
@@ -221,14 +233,57 @@ tasks.register('generateModelAssetManifest') {
             } else {
                 sha256 = sha256Hex(new URL(url).bytes)
             }
-            assetEntries[localName] = [sha256: sha256, sizeBytes: ((Number) sibling.size).longValue(), url: url]
+            Map entry = [sha256: sha256, sizeBytes: ((Number) sibling.size).longValue(), url: url]
+            if (bundledAssets.contains(localName)) {
+                byte[] data = new URL(url).bytes
+                if (sha256Hex(data) != sha256) throw new GradleException("Hash mismatch fetching ${url}")
+                new File(bundledDir, localName).bytes = data
+                entry.resource = "/terrain-diffusion-mc/model-assets/${localName}"
+            }
+            if (fullPrecisionAssets.contains(localName)) entry.variant = 'full'
+            assetEntries[localName] = entry
         }
+        assetEntries[int8Bundle] = [sha256: project.nn_int8_bundle_sha256, sizeBytes: project.nn_int8_bundle_size as long,
+                                    url: "${project.nn_int8_release}/${int8Bundle}", variant: 'int8']
         Map<String, Object> manifestPayload = [
                 repositorySlug: modelRepo,
                 revision      : modelRevision,
                 assets        : assetEntries
         ]
         generatedManifestFile.text = JsonOutput.prettyPrint(JsonOutput.toJson(manifestPayload))
+    }
+}
+
+// Writes the weights bundle the mod downloads (WeightExport: all three models, folded, mostly int8) from the pinned
+// Hugging Face revision into build/int8-export/, and prints the gradle.properties lines. Upload it as an asset of the
+// nn_int8_release release, then update the properties.
+tasks.register('exportInt8Weights') {
+    dependsOn compileJava, processResources
+    doLast {
+        File dir = layout.buildDirectory.dir('int8-export').get().asFile
+        dir.mkdirs()
+        List<String> exportArgs = []
+        ['coarse', 'base', 'decoder'].each { String m ->
+            exportArgs += [m]
+            ["${m}_model.config.json", "${m}_model.safetensors"].each { String name ->
+                def (String repo, String revision, String path) = modelAssets[name]
+                File f = new File(dir, "src-${name}")
+                if (!f.exists()) {
+                    logger.lifecycle("Downloading ${repo}@${revision}/${path}")
+                    new URL("https://huggingface.co/${repo}/resolve/${revision}/${path}?download=true").withInputStream { i -> f.withOutputStream { it << i } }
+                }
+                exportArgs += [f.path]
+            }
+        }
+        File out = new File(dir, int8Bundle)
+        def result = providers.javaexec {
+            classpath = sourceSets.main.runtimeClasspath
+            mainClass = 'com.github.xandergos.terraindiffusionmc.nn.WeightExport'
+            jvmArgs '-Xmx8g'
+            args([out.path, "${modelRepo}@${modelRevision}".toString()] + exportArgs)
+        }
+        logger.lifecycle(result.standardOutput.asText.get().trim())
+        logger.lifecycle("nn_int8_bundle_sha256=${sha256Hex(out.bytes)}\nnn_int8_bundle_size=${out.length()}")
     }
 }
 

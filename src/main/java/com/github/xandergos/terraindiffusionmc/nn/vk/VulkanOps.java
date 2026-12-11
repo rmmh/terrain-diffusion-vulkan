@@ -2,6 +2,7 @@ package com.github.xandergos.terraindiffusionmc.nn.vk;
 
 import com.github.xandergos.terraindiffusionmc.nn.ConvWeight;
 import com.github.xandergos.terraindiffusionmc.nn.Half;
+import com.github.xandergos.terraindiffusionmc.nn.Int8Weights;
 import com.github.xandergos.terraindiffusionmc.nn.Modulation;
 import com.github.xandergos.terraindiffusionmc.nn.Ops;
 import com.github.xandergos.terraindiffusionmc.nn.Tensor;
@@ -58,7 +59,8 @@ public final class VulkanOps implements Ops, AutoCloseable {
     private final ConvPath convPath;
     private final boolean fp16Act;
     private final int actBytes;
-    private final long pConv, pConvKhrDirect, pSplitKReduce, pPixelNorm, pResample, pAttention, pModulation;
+    private final long pConv, pConvKhrDirect, pSplitKReduce, pPixelNorm, pResample, pAttention, pModulation, pModulationW16,
+            pExpand;
 
     /** Split-K kicks in when a conv would launch fewer workgroups than this. */
     private static final int SPLITK_MIN_WORKGROUPS = Integer.getInteger("terraindiffusion.vulkan.splitkMinWg", 1024);
@@ -114,8 +116,11 @@ public final class VulkanOps implements Ops, AutoCloseable {
     private final class ModelWeights {
         final VulkanDevice.Buffer buffer;
         final Map<ConvWeight, long[]> ranges = new IdentityHashMap<>(); // {offset, bytes}
+        /** Int8 weights (Int8Weights): {offset of the fp32 scales within the range}; the int8 values come first. */
+        final Map<ConvWeight, long[]> quant = new IdentityHashMap<>();
         final Modulation modulation;
-        final VulkanDevice.Buffer modWeights;  // fp32 [E][rows]
+        final VulkanDevice.Buffer modWeights;  // [E][rows], fp32 or (modHalf) fp16
+        final boolean modHalf;
         final VulkanDevice.Buffer modSegments; // int [segments][2]
 
         ModelWeights(UNet model, Path cacheFile) {
@@ -124,7 +129,18 @@ public final class VulkanOps implements Ops, AutoCloseable {
             float[] wt = new float[m.weight.length];
             for (int r = 0; r < m.rows; r++)
                 for (int k = 0; k < m.emb; k++) wt[k * m.rows + r] = m.weight[r * m.emb + k];
-            modWeights = uploadFloats(wt);
+            modHalf = Int8Weights.halfModulation(model.name());
+            if (modHalf) {
+                short[] h = toHalf(wt);
+                long bytes = align(2L * h.length);
+                modWeights = dev.createDeviceBuffer(bytes);
+                try (VulkanDevice.Buffer staging = dev.createHostBuffer(bytes)) {
+                    staging.mapped.write(0, h, 0, h.length);
+                    dev.runOnce(rec -> rec.copy(staging.handle, 0, modWeights.handle, 0, bytes));
+                }
+            } else {
+                modWeights = uploadFloats(wt);
+            }
             int[] segs = new int[2 * m.segments()];
             for (int i = 0; i < m.segments(); i++) {
                 segs[2 * i] = m.segStart[i];
@@ -141,13 +157,18 @@ public final class VulkanOps implements Ops, AutoCloseable {
             long total = 0;
             for (ConvWeight w : ws) {
                 long bytes = (long) elem * w.numel();
+                if (Int8Weights.applies(model.name(), w)) {
+                    long qBytes = align(w.numel());
+                    quant.put(w, new long[]{qBytes});
+                    bytes = qBytes + 4L * w.cout * (w.cin * w.k * w.k / Int8Weights.GROUP);
+                }
                 ranges.put(w, new long[]{total, bytes});
                 total += align(bytes);
             }
             buffer = dev.createDeviceBuffer(total);
             // Upload in chunks through a host-visible staging buffer, in the layout the conv path expects.
             long chunk = Math.min(total, 64L << 20);
-            for (ConvWeight w : ws) chunk = Math.max(chunk, align((long) elem * w.numel()));
+            for (ConvWeight w : ws) chunk = Math.max(chunk, align(ranges.get(w)[1]));
             boolean fromCache = ws.stream().anyMatch(w -> w.data == null);
             if (fromCache) {
                 uploadFromCache(cacheFile, total, chunk);
@@ -171,9 +192,15 @@ public final class VulkanOps implements Ops, AutoCloseable {
                     long used = 0;
                     long dstStart = ranges.get(ws.get(i))[0];
                     int j = i;
-                    while (j < ws.size() && used + align((long) elem * ws.get(j).numel()) <= chunk) {
+                    while (j < ws.size() && used + align(ranges.get(ws.get(j))[1]) <= chunk) {
                         ConvWeight w = ws.get(j);
-                        switch (convPath) {
+                        long[] qr = quant.get(w);
+                        if (qr != null) {
+                            Int8Weights.Quantized q = Int8Weights.quantize(w);
+                            byte[] b = layoutBytes(q.q, w);
+                            staging.mapped.write(used, b, 0, b.length);
+                            staging.mapped.write(used + qr[0], q.scales, 0, q.scales.length);
+                        } else switch (convPath) {
                             case F32 -> {
                                 float[] t = transposeKxCout(w);
                                 staging.mapped.write(used, t, 0, t.length);
@@ -187,7 +214,7 @@ public final class VulkanOps implements Ops, AutoCloseable {
                                 staging.mapped.write(used, t, 0, t.length);
                             }
                         }
-                        used += align((long) elem * w.numel());
+                        used += align(ranges.get(w)[1]);
                         j++;
                     }
                     long size = used;
@@ -215,6 +242,7 @@ public final class VulkanOps implements Ops, AutoCloseable {
                     Files.move(cacheTmp, cacheFile, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
                     LOG.info("Wrote prepared weight cache {}", cacheFile.getFileName());
                     cacheTmp = null;
+                    deleteStaleCaches(cacheFile, model.name());
                 } catch (IOException e) {
                     LOG.warn("Can't write the weight cache {}: {}", cacheFile, e.toString());
                     closeQuietly(cacheOut);
@@ -265,6 +293,23 @@ public final class VulkanOps implements Ops, AutoCloseable {
             if (r == null) throw new IllegalStateException("Weight not uploaded: " + w.name);
             return new Bind(Res.WEIGHTS, r[0], r[1], this);
         }
+    }
+
+    /** Int8 values in canonical [cout][cin][taps] order -> the conv path's layout (as the fp16/fp32 converters). */
+    private byte[] layoutBytes(byte[] src, ConvWeight w) {
+        int taps = w.k * w.k, K = w.cin * taps;
+        byte[] t = new byte[src.length];
+        for (int co = 0; co < w.cout; co++)
+            for (int ci = 0; ci < w.cin; ci++)
+                for (int tp = 0; tp < taps; tp++) {
+                    int d = switch (convPath) {
+                        case NV2 -> co * K + tp * w.cin + ci;
+                        case KHR -> (tp * w.cin + ci) * w.cout + co;
+                        case F32 -> (ci * taps + tp) * w.cout + co;
+                    };
+                    t[d] = src[(co * w.cin + ci) * taps + tp];
+                }
+        return t;
     }
 
     private VulkanDevice.Buffer uploadFloats(float[] data) {
@@ -441,6 +486,8 @@ public final class VulkanOps implements Ops, AutoCloseable {
             pResample = dev.createPipeline(SHADER_DIR + "resample" + sfx);
             pAttention = dev.createPipeline(SHADER_DIR + "attention" + sfx);
             pModulation = dev.createPipeline(SHADER_DIR + "modulation" + sfx);
+            pModulationW16 = dev.createPipeline(SHADER_DIR + "modulation_w16" + sfx);
+            pExpand = dev.createPipeline(SHADER_DIR + "expand_i8" + sfx);
             dummy = dev.createDeviceBuffer(ALIGN);
         } catch (RuntimeException e) {
             dev.close();
@@ -496,7 +543,7 @@ public final class VulkanOps implements Ops, AutoCloseable {
     }
 
     /** Bump when the prepared layout or its conversion changes. */
-    private static final int WEIGHT_CACHE_VERSION = 1;
+    private static final int WEIGHT_CACHE_VERSION = 2;
 
     /**
      * Where this backend caches a model's prepared (converted, device-layout) conv weights: next to the source in
@@ -506,11 +553,23 @@ public final class VulkanOps implements Ops, AutoCloseable {
         try {
             long size = Files.size(safetensors);
             long mtime = Files.getLastModifiedTime(safetensors).toMillis();
-            String key = String.format("%s-%s-a%d-v%d-%x-%x.bin", modelName, convPath.name().toLowerCase(), ALIGN,
-                    WEIGHT_CACHE_VERSION, size, mtime);
+            String key = String.format("%s-%s-a%d-v%d%s-%x-%x.bin", modelName, convPath.name().toLowerCase(), ALIGN,
+                    WEIGHT_CACHE_VERSION, Int8Weights.enabled() ? "-i8" : "", size, mtime);
             return safetensors.toAbsolutePath().getParent().resolve("prepared").resolve(key);
         } catch (IOException e) {
             return null;
+        }
+    }
+
+    /** Deletes the model's other prepared caches (older versions, other paths or settings) next to {@code keep}. */
+    private static void deleteStaleCaches(Path keep, String modelName) {
+        try (var files = Files.list(keep.getParent())) {
+            for (Path f : (Iterable<Path>) files::iterator) {
+                String n = f.getFileName().toString();
+                if (!f.equals(keep) && n.startsWith(modelName + "-") && n.endsWith(".bin")) Files.deleteIfExists(f);
+            }
+        } catch (IOException e) {
+            LOG.debug("Couldn't clean up old weight caches: {}", e.toString());
         }
     }
 
@@ -543,8 +602,11 @@ public final class VulkanOps implements Ops, AutoCloseable {
     public void prepare(UNet model, Path cacheFile) {
         if (modelWeights.containsKey(model)) return;
         long t = System.nanoTime();
-        modelWeights.put(model, new ModelWeights(model, cacheFile));
-        LOG.info("Uploaded '{}' weights to Vulkan device in {} ms", model.name(), (System.nanoTime() - t) / 1_000_000);
+        ModelWeights mw = new ModelWeights(model, cacheFile);
+        modelWeights.put(model, mw);
+        LOG.info("Uploaded '{}' weights to Vulkan device in {} ms ({} MB: {} of {} convs int8; modulation {} MB{})",
+                model.name(), (System.nanoTime() - t) / 1_000_000, mw.buffer.size >> 20, mw.quant.size(), mw.ranges.size(),
+                mw.modWeights.size >> 20, mw.modHalf ? " fp16" : "");
     }
 
     @Override
@@ -840,7 +902,8 @@ public final class VulkanOps implements Ops, AutoCloseable {
         p.initialData.add(emb.clone());
         Tensor out = newAct(1, m.rows * n, 1, 1);
         byte[] push = push().putInt(n).putInt(m.emb).putInt(m.rows).array();
-        p.cmds.add(new Dispatch("modulation [" + n + "x" + m.emb + "->" + m.rows + "]", pModulation, new Bind[]{
+        p.cmds.add(new Dispatch("modulation [" + n + "x" + m.emb + "->" + m.rows + "]",
+                mw.modHalf ? pModulationW16 : pModulation, new Bind[]{
                 new Bind(Res.STAGING, slot.offset, align(4L * emb.length), null),
                 new Bind(Res.MOD_SEGMENTS, 0, mw.modSegments.size, mw),
                 new Bind(Res.MOD_WEIGHTS, 0, mw.modWeights.size, mw),
@@ -936,20 +999,36 @@ public final class VulkanOps implements Ops, AutoCloseable {
         float wa = epilogue == 2 ? (1 - t) / norm : 0, wb = epilogue == 2 ? t / norm : 0;
         int cB = b == null ? 0 : b.c;
         Bind inB = b == null ? Bind.NONE : arenaBind(b);
+        // Int8 weights: expand into a temporary arena block first; the conv reads that.
+        Bind wB = mw.bind(w);
+        Act wTmp = null;
+        long[] qr = mw.quant.get(w);
+        if (qr != null) {
+            wTmp = p.alloc((long) actBytes * w.numel());
+            Bind tmpB = new Bind(Res.ARENA, wTmp.offset(), wTmp.bytes(), null);
+            int words = w.numel() / 4;
+            int layout = convPath == ConvPath.NV2 ? 0 : convPath == ConvPath.KHR ? 1 : 2;
+            byte[] push = push().putInt(words).putInt((int) (qr[0] / 4)).putInt(w.cin * w.k * w.k).putInt(w.cout)
+                    .putInt(w.cin).putInt(w.k * w.k).putInt(layout).array();
+            p.cmds.add(new Dispatch("expand " + label, pExpand, new Bind[]{Bind.NONE, Bind.NONE, wB, tmpB, Bind.NONE},
+                    push, ceilDiv(words, 256), 1, 1));
+            wB = tmpB;
+        }
         if (slices <= 1) {
-            p.cmds.add(new Dispatch(label, pipeline, new Bind[]{arenaBind(a), inB, mw.bind(w), arenaBind(out), aux},
+            p.cmds.add(new Dispatch(label, pipeline, new Bind[]{arenaBind(a), inB, wB, arenaBind(out), aux},
                     convPush(x, a.c, cB, w, flags, sa, sb, wa, wb, clip, 0), gx, gy, 1));
         } else {
             Act partial = p.alloc((long) actBytes * slices * out.numel());
             Bind partialBind = new Bind(Res.ARENA, partial.offset(), partial.bytes(), null);
             // Pass 1: raw partial sums, one K slice per gl_WorkGroupID.z (flag bit 3); last field = slice length.
-            p.cmds.add(new Dispatch(label + " splitK=" + slices, pipeline, new Bind[]{arenaBind(a), inB, mw.bind(w), partialBind, Bind.NONE},
+            p.cmds.add(new Dispatch(label + " splitK=" + slices, pipeline, new Bind[]{arenaBind(a), inB, wB, partialBind, Bind.NONE},
                     convPush(x, a.c, cB, w, flags | 8, sa, sb, 0, 0, 0, kSplit), gx, gy, slices));
             // Pass 2: sum slices + fused epilogue; last field = slice count.
             p.cmds.add(new Dispatch(label + " reduce", pSplitKReduce, new Bind[]{partialBind, null, null, arenaBind(out), aux},
                     convPush(x, a.c, cB, w, flags, sa, sb, wa, wb, clip, slices), ceilDiv(out.numel(), 256), 1, 1));
             p.freeAct(partial);
         }
+        if (wTmp != null) p.freeAct(wTmp);
         return record(kind, w, out, slot);
     }
 

@@ -26,7 +26,7 @@ Fabric API is not required. See [mc/README.md](mc/README.md) for the exact loade
 
 The backend is chosen at startup and logged as `Terrain diffusion inference backend: ...`.
 
-- **Vulkan** (default on Windows and Linux). Needs a Vulkan 1.1 driver and about 1 GB of VRAM.
+- **Vulkan** (default on Windows and Linux). Needs a Vulkan 1.1 driver and about 600 MB of VRAM.
   - NVIDIA RTX: fp16 tensor cores through `VK_NV_cooperative_matrix2`. On an RTX 5070 Ti it matches or beats the
     original mod's ONNX Runtime CUDA build.
   - AMD RDNA3+ and Intel Arc: `VK_KHR_cooperative_matrix`.
@@ -36,7 +36,7 @@ The backend is chosen at startup and logged as `Terrain diffusion inference back
   MoltenVK. See [APPLE.md](APPLE.md).
 - **CPU**, used when no GPU backend works. Matrix multiplies go through a system BLAS when one is found (Apple
   Accelerate on macOS; OpenBLAS, Intel MKL or BLIS elsewhere), which is about twice as fast as the built-in Java
-  code. Either way it is much slower than a GPU, and it needs about 1.5 GB of extra Java heap.
+  code. Either way it is much slower than a GPU, and it needs about 1 GB of extra Java heap.
 
 The networks cost far less than the rest of chunk generation on any GPU. Times below come from `nnBench` (see
 [Building](#building)) and count only neural-network inference, at the default world scale of 2:
@@ -49,7 +49,8 @@ The networks cost far less than the rest of chunk generation on any GPU. Times b
 
 1. Install a loader for your Minecraft version (Java 17 or newer, whatever that release requires).
 2. Put the universal jar from [Releases](https://github.com/rmmh/terrain-diffusion-vulkan/releases) in `mods/`.
-3. Launch once with an internet connection. The models (about 1.1 GB) are downloaded to
+3. Launch once with an internet connection. The model weights (one 345 MB file from this repo's
+   [release](https://github.com/rmmh/terrain-diffusion-vulkan/releases/tag/models-int8-v1)) are downloaded to
    `.minecraft/terrain-diffusion-vulkan-models`.
 4. Create a world with the **Terrain Diffusion** world type. **Customize** sets the world scale, continent and
    climate zone sizes, ocean coverage, temperature, precipitation and guidance strength. A world keeps the settings
@@ -127,6 +128,7 @@ overview to open a detailed view; click the detailed view to see coordinates. Yo
 | `inference.vulkan_conv` | `auto` | Force a Vulkan kernel: `nv2`, `khr` or `f32`. |
 | `inference.cpu_threads` | `0` | CPU inference threads; 0 means half the logical cores. |
 | `inference.cpu_blas` | `auto` | `off`, `auto`, `on` (error if none found), or the path of a CBLAS library. |
+| `inference.int8_weights` | `true` | Use the int8 weights (one 345 MB download; most weights stay int8 in memory, expanded just before each layer): 250 MB less GPU memory and 0.7 GB less with CPU inference, for a few percent of speed, with terrain within about a metre of full precision. `false` downloads the original 1.1 GB full-precision weights instead. Metal expands them at load. |
 | `tile_size` | `256` | Region side in blocks (power of 2). Larger is more throughput, smaller is more responsive. |
 | `explorer.port` / `explorer.bind_address` | `19802` / `127.0.0.1` | Explorer web server. |
 | `validate_model` | `true` | Check model file hashes. Set to `false` to use your own model files. |
@@ -138,7 +140,7 @@ overview to open a detailed view; click the detailed view to see coordinates. Yo
 driver for your GPU (`vulkan-radeon` / `vulkan-intel` for Mesa, or NVIDIA's driver). Set `inference.device=vulkan`
 to get an error with the underlying cause instead of a fallback.
 
-**`Failed to load terrain-diffusion models`**: usually out of memory. The CPU backend needs about 1.5 GB of heap
+**`Failed to load terrain-diffusion models`**: usually out of memory. The CPU backend needs about 1 GB of heap
 for the models; give Minecraft more RAM.
 
 Report other problems on the [issue tracker](https://github.com/rmmh/terrain-diffusion-vulkan/issues).

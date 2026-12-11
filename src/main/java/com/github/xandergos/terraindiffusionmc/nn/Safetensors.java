@@ -18,7 +18,7 @@ import java.util.Set;
 
 /**
  * Minimal reader for the safetensors format (8-byte little-endian header length, JSON header,
- * raw little-endian tensor data). F32, F16 and BF16 tensors are supported; all are returned as float[].
+ * raw little-endian tensor data). F32, F16 and BF16 tensors are returned as float[], I8 tensors as byte[].
  */
 public final class Safetensors {
 
@@ -33,11 +33,13 @@ public final class Safetensors {
     private final Path path;
     private final long dataStart;
     private final Map<String, Entry> entries;
+    private final Map<String, String> metadata;
 
-    private Safetensors(Path path, long dataStart, Map<String, Entry> entries) {
+    private Safetensors(Path path, long dataStart, Map<String, Entry> entries, Map<String, String> metadata) {
         this.path = path;
         this.dataStart = dataStart;
         this.entries = entries;
+        this.metadata = metadata;
     }
 
     public static Safetensors open(Path path) throws IOException {
@@ -53,8 +55,14 @@ public final class Safetensors {
             String json = new String(headerBuf.array(), StandardCharsets.UTF_8);
             JsonObject header = new JsonParser().parse(json).getAsJsonObject(); // not parseString: Minecraft 1.17.1 ships gson 2.8.0
             Map<String, Entry> entries = new LinkedHashMap<>();
+            Map<String, String> metadata = new LinkedHashMap<>();
             for (Map.Entry<String, JsonElement> e : header.entrySet()) {
-                if (e.getKey().equals("__metadata__")) continue;
+                if (e.getKey().equals("__metadata__")) {
+                    for (Map.Entry<String, JsonElement> m : e.getValue().getAsJsonObject().entrySet()) {
+                        metadata.put(m.getKey(), m.getValue().getAsString());
+                    }
+                    continue;
+                }
                 JsonObject o = e.getValue().getAsJsonObject();
                 var shapeArr = o.getAsJsonArray("shape");
                 int[] shape = new int[shapeArr.size()];
@@ -63,12 +71,40 @@ public final class Safetensors {
                 entries.put(e.getKey(), new Entry(o.get("dtype").getAsString(), shape,
                         offs.get(0).getAsLong(), offs.get(1).getAsLong()));
             }
-            return new Safetensors(path, 8 + headerLen, Collections.unmodifiableMap(entries));
+            return new Safetensors(path, 8 + headerLen, Collections.unmodifiableMap(entries),
+                    Collections.unmodifiableMap(metadata));
         }
     }
 
     public Set<String> keys() {
         return entries.keySet();
+    }
+
+    /** A view of the tensors whose keys start with {@code prefix}, with the prefix removed (one model of a bundle). */
+    public Safetensors prefixed(String prefix) {
+        Map<String, Entry> sub = new LinkedHashMap<>();
+        for (Map.Entry<String, Entry> e : entries.entrySet()) {
+            if (e.getKey().startsWith(prefix)) sub.put(e.getKey().substring(prefix.length()), e.getValue());
+        }
+        if (sub.isEmpty()) throw new IllegalArgumentException("No tensors with prefix '" + prefix + "' in " + path);
+        return new Safetensors(path, dataStart, Collections.unmodifiableMap(sub), metadata);
+    }
+
+    /** The header's {@code __metadata__} strings. */
+    public Map<String, String> metadata() {
+        return metadata;
+    }
+
+    /** Reads a whole I8 tensor. */
+    public byte[] readInt8(String key) throws IOException {
+        Entry e = entry(key);
+        if (!e.dtype.equals("I8")) throw new IOException("Tensor '" + key + "' is " + e.dtype + ", not I8");
+        if (e.end - e.begin != e.numel()) throw new IOException("Tensor '" + key + "' has inconsistent byte size");
+        ByteBuffer buf = ByteBuffer.allocate(e.numel());
+        try (FileChannel ch = FileChannel.open(path, StandardOpenOption.READ)) {
+            readFully(ch, buf, dataStart + e.begin);
+        }
+        return buf.array();
     }
 
     public boolean has(String key) {

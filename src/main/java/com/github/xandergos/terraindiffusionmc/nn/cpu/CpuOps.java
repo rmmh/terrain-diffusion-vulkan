@@ -1,6 +1,7 @@
 package com.github.xandergos.terraindiffusionmc.nn.cpu;
 
 import com.github.xandergos.terraindiffusionmc.nn.ConvWeight;
+import com.github.xandergos.terraindiffusionmc.nn.Int8Weights;
 import com.github.xandergos.terraindiffusionmc.nn.Modulation;
 import com.github.xandergos.terraindiffusionmc.nn.Ops;
 import com.github.xandergos.terraindiffusionmc.nn.Tensor;
@@ -71,6 +72,15 @@ public final class CpuOps implements Ops, AutoCloseable {
 
     /** BLAS path: the folded [cout][K] weights as is (row-major A), in native memory. */
     private record BlasWeight(Memory data) {}
+
+    /** Int8 weights (Int8Weights), expanded into {@link #qBlas} / {@link #qPacked} just before each conv. */
+    private record QuantWeight(Int8Weights.Quantized q) {}
+
+    private Memory qBlas;
+    private java.nio.FloatBuffer qBlasView;
+    private float[] qPacked = new float[0];
+    private final ThreadLocal<float[][]> qRow = ThreadLocal.withInitial(() -> new float[1][0]);
+    private long tExpand;
 
     /** Per-thread native im2col (B) and GEMM output (C) tiles for the Java-threaded BLAS mode. */
     private static final class BlasScratch {
@@ -172,14 +182,14 @@ public final class CpuOps implements Ops, AutoCloseable {
 
     @Override
     public void begin(Object key) {
-        if (PROFILE) { tPrep = tConv = tPixelNorm = tIm2col = tGemm = tEpi = 0; nConv = 0; }
+        if (PROFILE) { tPrep = tConv = tPixelNorm = tIm2col = tGemm = tEpi = tExpand = 0; nConv = 0; }
     }
 
     @Override
     public void end() {
         if (PROFILE) {
-            System.out.printf("    [cpu profile] prep=%.1fms conv(%d)=%.1fms pnorm=%.1fms%s%n",
-                    tPrep / 1e6, nConv, tConv / 1e6, tPixelNorm / 1e6, blas == null ? ""
+            System.out.printf("    [cpu profile] prep=%.1fms conv(%d)=%.1fms (int8 expand %.1fms) pnorm=%.1fms%s%n",
+                    tPrep / 1e6, nConv, tConv / 1e6, tExpand / 1e6, tPixelNorm / 1e6, blas == null ? ""
                             : String.format(" [blas: im2col=%.1fms sgemm=%.1fms epilogue=%.1fms]",
                                     tIm2col / 1e6, tGemm / 1e6, tEpi / 1e6));
         }
@@ -211,10 +221,62 @@ public final class CpuOps implements Ops, AutoCloseable {
     /** Packs all conv weights into the CPU kernel layout and drops the raw copies to save heap. */
     public void prepare(com.github.xandergos.terraindiffusionmc.nn.UNet model) {
         for (ConvWeight w : model.convWeights()) {
+            if (w.data != null && Int8Weights.applies(model.name(), w)) {
+                w.backendData = new QuantWeight(Int8Weights.quantize(w));
+                w.releaseHostData();
+                continue;
+            }
             if (blas != null) blasWeights(w);
             else packedWeights(w);
             w.releaseHostData();
         }
+    }
+
+    /** {@code w} for BLAS: its own native copy, or for int8 weights the shared scratch, expanded now. */
+    private Memory weightsBlas(ConvWeight w) {
+        if (!(w.backendData instanceof QuantWeight qw)) return blasWeights(w);
+        long t0 = System.nanoTime();
+        Int8Weights.Quantized q = qw.q();
+        int K = q.cin * q.taps;
+        long bytes = 4L * q.q.length;
+        if (qBlas == null || qBlas.size() < bytes) {
+            qBlas = new Memory(bytes);
+            qBlasView = qBlas.getByteBuffer(0, bytes).order(java.nio.ByteOrder.nativeOrder()).asFloatBuffer();
+        }
+        final java.nio.FloatBuffer view = qBlasView;
+        parallelFor(q.cout, co -> {
+            float[][] holder = qRow.get();
+            if (holder[0].length < K) holder[0] = new float[K];
+            q.expandRow(co, holder[0], 0);
+            view.put(co * K, holder[0], 0, K);
+        });
+        tExpand += System.nanoTime() - t0;
+        return qBlas;
+    }
+
+    /** {@code w} for the Java kernel: packed, or for int8 weights expanded and packed into shared scratch now. */
+    private float[] weightsPacked(ConvWeight w) {
+        if (!(w.backendData instanceof QuantWeight qw)) return packedWeights(w);
+        long t0 = System.nanoTime();
+        Int8Weights.Quantized q = qw.q();
+        int n = q.q.length, K = q.cin * q.taps, cout = q.cout, full = cout & ~3;
+        if (qPacked.length < n) qPacked = new float[n];
+        final float[] dst = qPacked;
+        // Straight into pack()'s layout: [cout/4][K][4] for full 4-channel blocks, then tail rows as [rem][K].
+        parallelFor(cout, co -> {
+            float[][] holder = qRow.get();
+            if (holder[0].length < K) holder[0] = new float[K];
+            float[] row = holder[0];
+            q.expandRow(co, row, 0);
+            if (co < full) {
+                int d = (co >> 2) * 4 * K + (co & 3);
+                for (int kk = 0; kk < K; kk++, d += 4) dst[d] = row[kk];
+            } else {
+                System.arraycopy(row, 0, dst, co * K, K);
+            }
+        });
+        tExpand += System.nanoTime() - t0;
+        return qPacked;
     }
 
     private static Memory blasWeights(ConvWeight w) {
@@ -229,8 +291,14 @@ public final class CpuOps implements Ops, AutoCloseable {
     private static float[] packedWeights(ConvWeight w) {
         if (w.backendData instanceof CpuWeight cw) return cw.data;
         int cout = w.cout, Ktot = w.cin * w.k * w.k;
-        float[] src = w.data;
-        float[] dst = new float[src.length];
+        float[] dst = new float[w.data.length];
+        pack(w.data, cout, Ktot, dst);
+        CpuWeight cw = new CpuWeight(dst, cout, Ktot);
+        w.backendData = cw;
+        return dst;
+    }
+
+    private static void pack(float[] src, int cout, int Ktot, float[] dst) {
         int m = 0;
         for (; m + 4 <= cout; m += 4) {
             int s0 = m * Ktot, s1 = s0 + Ktot, s2 = s1 + Ktot, s3 = s2 + Ktot;
@@ -246,9 +314,6 @@ public final class CpuOps implements Ops, AutoCloseable {
         if (m < cout) {
             System.arraycopy(src, m * Ktot, dst, m * Ktot, (cout - m) * Ktot);
         }
-        CpuWeight cw = new CpuWeight(dst, cout, Ktot);
-        w.backendData = cw;
-        return dst;
     }
 
     @Override
@@ -353,7 +418,7 @@ public final class CpuOps implements Ops, AutoCloseable {
             if (PROFILE) { tConv += System.nanoTime() - t1; nConv++; }
             return out;
         }
-        float[] pw = packedWeights(w);
+        float[] pw = weightsPacked(w);
 
         int threads = pool.getParallelism();
         // Tile over all NP = n * H * W pixels together so small maps (e.g. 8x8 at B=3 -> 192 pixels)
@@ -409,7 +474,7 @@ public final class CpuOps implements Ops, AutoCloseable {
                           int epi, float[] scales, int scaleOff, float[] res, float wa, float wb, float clip) {
         int k = w.k, taps = k * k, Ktot = cin * taps, cout = w.cout;
         int HW = H * W, NP = n * HW;
-        Memory wm = blasWeights(w);
+        Memory wm = weightsBlas(w);
         int chunks = (int) Math.max(1, ((long) Ktot * NP + BLAS_CHUNK_FLOATS - 1) / BLAS_CHUNK_FLOATS);
         int chunk = (NP + chunks - 1) / chunks;
         ensureBlasBuffers((long) Ktot * chunk, (long) cout * chunk);
@@ -442,7 +507,7 @@ public final class CpuOps implements Ops, AutoCloseable {
                                int epi, float[] scales, int scaleOff, float[] res, float wa, float wb, float clip) {
         int k = w.k, taps = k * k, Ktot = cin * taps, cout = w.cout;
         int HW = H * W, NP = n * HW;
-        Memory wm = blasWeights(w);
+        Memory wm = weightsBlas(w);
         int threads = pool.getParallelism();
         // Two tasks per thread for load balance, capped by the per-task im2col size.
         int nr = (int) Math.min(NP, Math.max(16, Math.min(BLAS_TILE_FLOATS / Ktot, (NP + 2L * threads - 1) / (2L * threads))));
