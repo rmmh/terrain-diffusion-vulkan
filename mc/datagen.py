@@ -47,12 +47,15 @@ def ours(output, scale=1.0):
 
 
 HEIGHT = ours('height')
+# What vanilla's aquifer reads as the surface: it floods a column to sea level only when that surface is 8+ blocks
+# under it, so this is lowered under the sea; otherwise shallow sea floor stays dry behind walls of standing water.
+AQUIFER_SURFACE = ours('aquifer_surface')
 # Vanilla functions replaced by Terrain Diffusion: the terrain shape, and the climate parameters vanilla's
 # multi-noise biome source reads, so biomes follow the generated terrain and the model's climate.
 REPLACE = {
     'minecraft:overworld/sloped_cheese': density(SLOPED_CHEESE_SCALE),
     'minecraft:overworld/depth': density(DEPTH_SCALE),
-    'minecraft:overworld/preliminary_surface_level': HEIGHT,
+    'minecraft:overworld/preliminary_surface_level': AQUIFER_SURFACE,
     'minecraft:overworld/continents': ours('continents'),
     'minecraft:overworld/erosion': ours('erosion'),
     'minecraft:overworld/temperature': ours('temperature'),
@@ -261,7 +264,8 @@ def noise_settings(vanilla, fmt):
     router['ridges'] = away_from_valleys(router['ridges'], fmt)
     router['final_density'] = exact_surface(surface_relative_caves(vanilla, router['final_density'], fmt), fmt)
     if fmt == 'v1_18':
-        router['preliminary_surface_level'] = copy.deepcopy(HEIGHT)
+        # Before 26.3 the aquifer and the surface rules share it.
+        router['preliminary_surface_level'] = copy.deepcopy(AQUIFER_SURFACE)
     elif fmt == 'v26_3':
         router['chunk_surface_level'] = copy.deepcopy(HEIGHT)
         if 'aquifers' in s:

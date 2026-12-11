@@ -31,6 +31,11 @@ public final class TerrainQuery {
         DENSITY,
         /** Surface Y. */
         HEIGHT,
+        /**
+         * Surface Y for vanilla's aquifer, which floods a column to sea level only when this plus 8 is below sea
+         * level: under the sea (surface below sea level) it is at most sea level - 9, so every such column fills.
+         */
+        AQUIFER_SURFACE,
         /** Vanilla biome parameters (see VanillaClimate), from the model's climate and elevation. */
         TEMPERATURE, HUMIDITY, CONTINENTALNESS, EROSION;
 
@@ -38,6 +43,7 @@ public final class TerrainQuery {
             return switch (name) {
                 case "density" -> DENSITY;
                 case "height" -> HEIGHT;
+                case "aquifer_surface" -> AQUIFER_SURFACE;
                 case "temperature" -> TEMPERATURE;
                 case "humidity", "vegetation" -> HUMIDITY;
                 case "continents", "continentalness" -> CONTINENTALNESS;
@@ -86,6 +92,12 @@ public final class TerrainQuery {
                 int surface = surfaceY(x, z);
                 return surface == Integer.MIN_VALUE ? MIN_Y : surface;
             }
+            case AQUIFER_SURFACE: {
+                int surface = surfaceY(x, z);
+                if (surface == Integer.MIN_VALUE) return MIN_Y;
+                int sea = HeightConverter.SEA_LEVEL;
+                return surface < sea ? Math.min(surface, sea - 9) : surface;
+            }
             default:
                 return parameter(output.ordinal() - Output.TEMPERATURE.ordinal(), x, z) * scale;
         }
@@ -95,7 +107,7 @@ public final class TerrainQuery {
     public static float min(Output output, float scale) {
         return switch (output) {
             case DENSITY -> -(MAX_Y - MIN_Y) * Math.abs(scale);
-            case HEIGHT -> MIN_Y;
+            case HEIGHT, AQUIFER_SURFACE -> MIN_Y;
             default -> -Math.abs(scale);
         };
     }
@@ -103,7 +115,7 @@ public final class TerrainQuery {
     public static float max(Output output, float scale) {
         return switch (output) {
             case DENSITY -> (MAX_Y - MIN_Y) * Math.abs(scale);
-            case HEIGHT -> MAX_Y;
+            case HEIGHT, AQUIFER_SURFACE -> MAX_Y;
             default -> Math.abs(scale);
         };
     }

@@ -3,7 +3,7 @@ package com.github.xandergos.terraindiffusionmc.world;
 import com.github.xandergos.terraindiffusionmc.pipeline.WorldPipelineModelConfig;
 
 public class HeightConverter {
-    private static final int SEA_LEVEL = 63;
+    public static final int SEA_LEVEL = 63;
     private static final short MAX_PIPELINE_METERS = 10_000;
 
     private static float getResolutionForScale(int configuredScale) {
