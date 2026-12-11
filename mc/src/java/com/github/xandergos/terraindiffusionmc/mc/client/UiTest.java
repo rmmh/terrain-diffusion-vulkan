@@ -23,6 +23,8 @@ public final class UiTest {
   public static final boolean ENABLED = System.getProperty("terraindiffusion.uitest") != null;
   public static final WorldSettings VALUES = new WorldSettings(3, 1.5f, 2f, 0.4f, 5f, 0.6f, 2f, 0.5f);
   private static final int WAIT = 20;
+  /** Ticks to stay in the world before quitting (-Dterraindiffusion.uitest.holdTicks), e.g. for other mods' work. */
+  private static final int HOLD = Integer.getInteger("terraindiffusion.uitest.holdTicks", 0);
   private static int step;
   private static int ticks;
 
@@ -93,6 +95,11 @@ public final class UiTest {
         next();
       }
       case 7 -> {
+        if (ticks < HOLD) {
+          if (ticks % 200 == 0) log("holding " + ticks + "/" + HOLD);
+          return;
+        }
+        if (HOLD > 0) shot(mc, "in-world-held");
         log("done");
         mc.stop();
         next();

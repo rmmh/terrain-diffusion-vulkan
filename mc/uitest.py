@@ -136,6 +136,8 @@ def run_client(version, loader, jar, args):
     shutil.rmtree(root, ignore_errors=True)
     (root / 'mods').mkdir(parents=True)
     shutil.copy2(jar, root / 'mods' / jar.name)
+    for extra in args.extra_mods:
+        shutil.copy2(extra, root / 'mods' / Path(extra).name)
     (root / 'config').mkdir()
     (root / 'config' / 'terrain-diffusion-vulkan.properties').write_text(
         f'inference.device={args.device}\nvalidate_model=false\n')
@@ -159,7 +161,8 @@ def run_client(version, loader, jar, args):
         if key not in seen:
             seen.add(key)
             unique.append(path)
-    command = [args.java, '-Xmx4G', '-Dterraindiffusion.uitest=1', *jvm,
+    command = [args.java, '-Xmx4G', '-Dterraindiffusion.uitest=1',
+               f'-Dterraindiffusion.uitest.holdTicks={args.hold_ticks}', *jvm,
                '-cp', os.pathsep.join(map(str, unique)), main,
                '--username', 'UiTest', '--version', version, '--gameDir', str(root),
                '--assetsDir', str(CACHE / 'assets'), '--assetIndex', meta['assetIndex']['id'],
@@ -210,6 +213,9 @@ def main():
     parser.add_argument('--shots', default=str(MC.parent / 'build' / 'mc' / 'ui-shots'))
     parser.add_argument('--timeout', type=int, default=240)
     parser.add_argument('--skip-build', action='store_true')
+    parser.add_argument('--extra-mods', nargs='*', default=[], help='other mod jars to install alongside ours')
+    parser.add_argument('--hold-ticks', type=int, default=0,
+                        help='stay in the world this many ticks before quitting (screenshot in-world-held)')
     parser.add_argument('--jar', help='test this jar (e.g. the universal jar from mc/universal.py); implies --skip-build')
     args = parser.parse_args()
     jar = Path(args.jar).resolve() if args.jar else build.ROOT / 'build' / 'libs' / build.JAR_NAME
