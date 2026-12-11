@@ -207,7 +207,7 @@ def merged_fabric_jar(release):
 
 def forceload_command(log_text):
     """`forceload add` for the 2x2 chunks centred on the spawn our SpawnSelector logged (else on 0, 0)."""
-    spawns = re.findall(r'found land spawn at Spawn\[x=(-?\d+), y=-?\d+, z=(-?\d+)\]', log_text)
+    spawns = re.findall(r'SpawnSelector: spawn at Spawn\[x=(-?\d+), y=-?\d+, z=(-?\d+)', log_text)
     x, z = map(int, spawns[-1]) if spawns else (0, 0)
     # The chunk-aligned corner nearest to (x - 8, z - 8): the spawn lies within the middle 16 blocks of the square.
     x0, z0 = ((x - 8) >> 4) << 4, ((z - 8) >> 4) << 4
@@ -284,7 +284,7 @@ def verify(target, args, reports):
     checks = {
         'adapter': f'TERRAIN_DIFFUSION_ADAPTER minecraft={release} namespace={namespace(release, loader, jar)}' in output,
         'backend': 'Terrain diffusion inference backend:' in output,
-        'spawn': 'found land spawn' in output,
+        'spawn': 'SpawnSelector: spawn at' in output and '(fallback' not in output,
         'chunks': bool(re.search(MARKED, output)),
         'settings_logged': bool(re.search(SETTINGS_LOGGED, output)),
         'settings_saved': '"continent_size":1.5' in saved_text and '"temperature_offset":2.5' in saved_text,

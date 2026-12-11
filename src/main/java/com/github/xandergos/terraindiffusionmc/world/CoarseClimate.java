@@ -49,6 +49,12 @@ public final class CoarseClimate {
 
     /** Approximate surface Y at block (x, z) from bilinearly interpolated coarse elevation. */
     public static int surfaceY(int x, int z) {
+        float metres = elevation(x, z);
+        return HeightConverter.convertToMinecraftHeight((short) Math.max(-32768, Math.min(32767, Math.round(metres))));
+    }
+
+    /** Bilinearly interpolated coarse elevation at block (x, z), metres (negative below sea level). */
+    public static float elevation(int x, int z) {
         int scale = WorldScaleManager.getCurrentScale();
         int stride = 32 * WorldPipelineModelConfig.latentCompression();
         double ci = (Math.floorDiv(z, scale) + 0.5) / stride - 0.5;
@@ -57,8 +63,7 @@ public final class CoarseClimate {
         float fi = (float) (ci - i0), fj = (float) (cj - j0);
         float e00 = pixel(i0, j0)[0], e01 = pixel(i0, j0 + 1)[0], e10 = pixel(i0 + 1, j0)[0], e11 = pixel(i0 + 1, j0 + 1)[0];
         float top = e00 + fj * (e01 - e00), bottom = e10 + fj * (e11 - e10);
-        float metres = top + fi * (bottom - top);
-        return HeightConverter.convertToMinecraftHeight((short) Math.max(-32768, Math.min(32767, Math.round(metres))));
+        return top + fi * (bottom - top);
     }
 
     /** {elevation m, temperature C, seasonality, precipitation mm} of one coarse pixel. */

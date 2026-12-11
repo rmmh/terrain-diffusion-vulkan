@@ -48,7 +48,8 @@ The backend is chosen at startup and logged as `Terrain diffusion inference back
    climate zone sizes, ocean coverage, temperature, precipitation and guidance strength. A world keeps the settings
    it was created with.
 
-The spawn point is the nearest land to (0, 0); if the origin is deep ocean, finding it can take a moment.
+New worlds spawn on a coast with a mountain in view, facing it, as near (0, 0) as the map allows (see
+[Terrain generation](#terrain-generation)).
 
 ### World scale
 
@@ -80,6 +81,10 @@ the climate; everything else is vanilla:
 - **Per-world settings.** Continent and climate-zone size, ocean coverage, temperature and precipitation shifts,
   and how closely the model follows its large-scale maps are all adjustable per world (Customize, or `world.*` on
   servers). The defaults reproduce the model's own configuration.
+- **Snow depth.** Snow lies deeper the colder the ground: one layer where it barely settles, up to a snow block
+  with seven layers on top below -12 °C.
+- **Spawn with a view.** The spawn search ranks land near the origin on the coarse map, then checks the best spots
+  on the real terrain for sea within 384 blocks and a peak within 768 that rises well above the spawn.
 - **Cheap biome searches.** Stronghold placement, `/locate biome` and cartographer maps take their climate from the
   coarse model only, so they don't run the full pipeline across huge areas.
 

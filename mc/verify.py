@@ -139,7 +139,7 @@ def prepare(minecraft, name, args):
 
 def forceload_command(log_text):
     """`forceload add` for the 2x2 chunks centred on the spawn our SpawnSelector logged (else on 0, 0)."""
-    spawns = re.findall(r'found land spawn at Spawn\[x=(-?\d+), y=-?\d+, z=(-?\d+)\]', log_text)
+    spawns = re.findall(r'SpawnSelector: spawn at Spawn\[x=(-?\d+), y=-?\d+, z=(-?\d+)', log_text)
     x, z = map(int, spawns[-1]) if spawns else (0, 0)
     # The chunk-aligned corner nearest to (x - 8, z - 8): the spawn lies within the middle 16 blocks of the square.
     x0, z0 = ((x - 8) >> 4) << 4, ((z - 8) >> 4) << 4
@@ -207,7 +207,7 @@ def verify(minecraft, name, jar, args, reports):
     checks = {
         'adapter': f'TERRAIN_DIFFUSION_ADAPTER minecraft={minecraft} namespace={namespace}' in output,
         'backend': 'Terrain diffusion inference backend:' in output,
-        'spawn': 'found land spawn' in output,
+        'spawn': 'SpawnSelector: spawn at' in output and '(fallback' not in output,
         'chunks': bool(re.search(r'Marked (\d+|\[-?\d+, -?\d+\]) chunks', output)),
         'no_errors': not re.search(r'^\S*\s*\[[^\]]*/ERROR\]|Exception in server tick loop|Mixin apply.*failed', output, re.M),
     }

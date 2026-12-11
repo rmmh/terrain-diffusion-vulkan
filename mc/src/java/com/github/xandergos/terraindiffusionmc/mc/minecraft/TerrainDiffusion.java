@@ -50,7 +50,7 @@ public final class TerrainDiffusion {
     if (level.dimension() != Level.OVERWORLD || !isTerrainDiffusion(level)) return false;
     overworldLoaded(level);
     SpawnSelector.Spawn spawn = SpawnSelector.findSpawn();
-    data.setSpawn(LevelData.RespawnData.of(Level.OVERWORLD, new BlockPos(spawn.x(), spawn.y(), spawn.z()), 0f, 0f));
+    data.setSpawn(LevelData.RespawnData.of(Level.OVERWORLD, new BlockPos(spawn.x(), spawn.y(), spawn.z()), spawn.yaw(), 0f));
     return true;
   }
 
