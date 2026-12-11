@@ -77,7 +77,7 @@ public final class PackFiles {
     try (Reader r = new InputStreamReader(in, StandardCharsets.UTF_8)) {
       preset = new JsonParser().parse(r).getAsJsonObject(); // not parseReader: Minecraft 1.17.1 ships gson 2.8.0
     }
-    int scale = TerrainDiffusionConfig.newWorldSettings().scale();
+    int scale = TerrainDiffusionConfig.newWorldSettings().heightTier();
     preset.getAsJsonObject("dimensions").getAsJsonObject("minecraft:overworld")
         .addProperty("type", "terrain-diffusion-mc:terrain_diffusion_scale_" + scale);
     return new ByteArrayInputStream(preset.toString().getBytes(StandardCharsets.UTF_8));

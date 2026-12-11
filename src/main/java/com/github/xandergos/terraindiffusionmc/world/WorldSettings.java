@@ -25,15 +25,25 @@ import java.util.concurrent.atomic.AtomicReference;
  * @param elevationGuidance   how strictly terrain follows the conditioning map's elevation, times the default
  *                            (cond_snr[0]); lower gives the model more freedom
  * @param climateGuidance     the same for the climate channels (cond_snr[1-4])
+ * @param verticalExaggeration heights above sea level times this (1 to 3), at most {@link WorldScaleManager#MAX_SCALE}
+ *                            / scale so the world fits Minecraft's build height; steepens every slope
  */
 public record WorldSettings(int scale, float continentSize, float climateZoneSize, float oceanCoverage,
                             float temperatureOffset, float precipitationScale, float elevationGuidance,
-                            float climateGuidance) {
+                            float climateGuidance, float verticalExaggeration) {
     /** Ocean share of the model's shipped elevation statistics (the world map with half its water dropped). */
     public static final float DEFAULT_OCEAN_COVERAGE = 0.58f;
 
     public static final WorldSettings DEFAULT = new WorldSettings(WorldScaleManager.DEFAULT_SCALE, 1f, 1f,
-            DEFAULT_OCEAN_COVERAGE, 0f, 1f, 1f, 1f);
+            DEFAULT_OCEAN_COVERAGE, 0f, 1f, 1f, 1f, 1f);
+
+    /** Without vertical exaggeration. */
+    public WorldSettings(int scale, float continentSize, float climateZoneSize, float oceanCoverage,
+                         float temperatureOffset, float precipitationScale, float elevationGuidance,
+                         float climateGuidance) {
+        this(scale, continentSize, climateZoneSize, oceanCoverage, temperatureOffset, precipitationScale,
+                elevationGuidance, climateGuidance, 1f);
+    }
 
     /** Ranges for the creation screen and for validation: {min, max, step}. */
     public enum Field {
@@ -44,7 +54,8 @@ public record WorldSettings(int scale, float continentSize, float climateZoneSiz
         TEMPERATURE_OFFSET(-20f, 20f, 0.5f),
         PRECIPITATION_SCALE(0.25f, 4f, 0.05f),
         ELEVATION_GUIDANCE(0.1f, 8f, 0.05f),
-        CLIMATE_GUIDANCE(0.1f, 8f, 0.05f);
+        CLIMATE_GUIDANCE(0.1f, 8f, 0.05f),
+        VERTICAL_EXAGGERATION(1f, 3f, 0.25f);
 
         public final float min, max, step;
 
@@ -75,6 +86,7 @@ public record WorldSettings(int scale, float continentSize, float climateZoneSiz
                 case PRECIPITATION_SCALE -> s.precipitationScale;
                 case ELEVATION_GUIDANCE -> s.elevationGuidance;
                 case CLIMATE_GUIDANCE -> s.climateGuidance;
+                case VERTICAL_EXAGGERATION -> s.verticalExaggeration;
             };
         }
 
@@ -98,6 +110,24 @@ public record WorldSettings(int scale, float continentSize, float climateZoneSiz
         precipitationScale = Field.PRECIPITATION_SCALE.clamp(precipitationScale);
         elevationGuidance = Field.ELEVATION_GUIDANCE.clamp(elevationGuidance);
         climateGuidance = Field.CLIMATE_GUIDANCE.clamp(climateGuidance);
+        verticalExaggeration = Field.VERTICAL_EXAGGERATION.clamp(verticalExaggeration);
+        // Vertical scale (scale x exaggeration) up to MAX_SCALE: the tallest world type fits it.
+        float maxExaggeration = Field.VERTICAL_EXAGGERATION.step
+                * (float) Math.floor((float) WorldScaleManager.MAX_SCALE / scale / Field.VERTICAL_EXAGGERATION.step + 1e-4);
+        verticalExaggeration = Math.max(1f, Math.min(verticalExaggeration, maxExaggeration));
+    }
+
+    /** Blocks per native pixel vertically. */
+    public float verticalScale() {
+        return scale * verticalExaggeration;
+    }
+
+    /**
+     * The world type (world height) these settings need, as a scale: terrain_diffusion_scale_N is tall enough for a
+     * vertical scale up to N.
+     */
+    public int heightTier() {
+        return WorldScaleManager.clampScale((int) Math.ceil(verticalScale() - 1e-4));
     }
 
     /** A copy with one field changed (clamped to its range). */
@@ -119,7 +149,7 @@ public record WorldSettings(int scale, float continentSize, float climateZoneSiz
     }
 
     private static WorldSettings of(float[] v) {
-        return new WorldSettings(Math.round(v[0]), v[1], v[2], v[3], v[4], v[5], v[6], v[7]);
+        return new WorldSettings(Math.round(v[0]), v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8]);
     }
 
     /** Whether everything but the scale is at the model default (terrain identical to earlier versions). */

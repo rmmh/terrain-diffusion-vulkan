@@ -5,6 +5,8 @@
   "terrain-diffusion-mc.settings.reset": "Reset to Defaults",
   "terrain-diffusion-mc.settings.scale": "Scale",
   "terrain-diffusion-mc.settings.scale.tooltip": "Blocks per 30 m pixel: larger makes everything wider and taller.",
+  "terrain-diffusion-mc.settings.vertical_exaggeration": "Vertical exaggeration",
+  "terrain-diffusion-mc.settings.vertical_exaggeration.tooltip": "Makes land taller and every slope steeper. Limited so scale × exaggeration is at most 6 (Minecraft's build height).",
   "terrain-diffusion-mc.settings.continent_size": "Continent size",
   "terrain-diffusion-mc.settings.continent_size.tooltip": "Size of continents and oceans.",
   "terrain-diffusion-mc.settings.climate_zone_size": "Climate zone size",

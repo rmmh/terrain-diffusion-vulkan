@@ -132,7 +132,9 @@ public final class WorldPipeline implements AutoCloseable {
     /** Change seed and generation settings; clears tile caches if either changed. Models stay loaded. */
     public void setWorld(long newSeed, WorldSettings newSettings) {
         long s = newSeed & 0xFFFFFFFFFFFFFFFFL;
-        WorldSettings generation = newSettings.withScale(WorldSettings.DEFAULT.scale());
+        // Scale and vertical exaggeration only change how the model's output maps to blocks.
+        WorldSettings generation = newSettings.withScale(WorldSettings.DEFAULT.scale())
+                .with(WorldSettings.Field.VERTICAL_EXAGGERATION, 1f);
         if (s == this.seed && generation.equals(settings)) return;
         this.seed = s;
         applySettings(generation);

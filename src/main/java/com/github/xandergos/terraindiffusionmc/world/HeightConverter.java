@@ -6,17 +6,14 @@ public class HeightConverter {
     public static final int SEA_LEVEL = 63;
     private static final short MAX_PIPELINE_METERS = 10_000;
 
-    private static float getResolutionForScale(int configuredScale) {
-        return WorldPipelineModelConfig.nativeResolution() / WorldScaleManager.clampScale(configuredScale);
-    }
-
     public static int convertToMinecraftHeight(short meters) {
-        return convertToMinecraftHeight(meters, WorldScaleManager.getCurrentScale());
+        return convertToMinecraftHeight(meters, WorldScaleManager.getVerticalScale());
     }
 
-    public static int convertToMinecraftHeight(short meters, int configuredScale) {
+    /** @param verticalScale blocks per native pixel vertically (the scale times the vertical exaggeration) */
+    public static int convertToMinecraftHeight(short meters, float verticalScale) {
         int baseY;
-        float resolution = getResolutionForScale(configuredScale);
+        float resolution = WorldPipelineModelConfig.nativeResolution() / verticalScale;
 
         if (meters >= 0) {
             // Land starts one block above the water surface (sea level 63: water fills up to y 62), like vanilla
@@ -33,6 +30,6 @@ public class HeightConverter {
      * Returns the highest generated block Y expected from pipeline output for a given scale.
      */
     public static int getMaxGeneratedYForScale(int configuredScale) {
-        return convertToMinecraftHeight(MAX_PIPELINE_METERS, configuredScale);
+        return convertToMinecraftHeight(MAX_PIPELINE_METERS, (float) WorldScaleManager.clampScale(configuredScale));
     }
 }

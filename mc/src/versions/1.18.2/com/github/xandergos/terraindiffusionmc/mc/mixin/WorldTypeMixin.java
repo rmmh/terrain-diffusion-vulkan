@@ -24,6 +24,6 @@ public abstract class WorldTypeMixin {
     if (!type.equals(TerrainDiffusion.id("terrain_diffusion").toString())) return;
     long seed = WorldGenSettings.parseSeed(properties.levelSeed()).orElse(new java.util.Random().nextLong());
     cir.setReturnValue(WorldTypes.create(registries, seed, properties.generateStructures(), false,
-        WorldTypes.scaleType(TerrainDiffusionConfig.newWorldSettings().scale())));
+        WorldTypes.scaleType(TerrainDiffusionConfig.newWorldSettings().heightTier())));
   }
 }

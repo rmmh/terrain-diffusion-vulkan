@@ -9,6 +9,7 @@ public final class WorldScaleManager {
     public static final int MAX_SCALE = 6;
 
     private static volatile int currentScale = DEFAULT_SCALE;
+    private static volatile float currentVerticalScale = DEFAULT_SCALE;
 
     private WorldScaleManager() {
     }
@@ -24,7 +25,18 @@ public final class WorldScaleManager {
      * Sets the active world scale (the Minecraft side persists it per world; see the adapter's WorldScaleData).
      */
     public static void setCurrentScale(int configuredScale) {
+        setCurrentScale(configuredScale, 1f);
+    }
+
+    /** Sets the active world scale and the vertical exaggeration on top of it. */
+    public static void setCurrentScale(int configuredScale, float verticalExaggeration) {
         currentScale = clampScale(configuredScale);
+        currentVerticalScale = currentScale * verticalExaggeration;
+    }
+
+    /** Blocks per native pixel vertically: the scale times the world's vertical exaggeration. */
+    public static float getVerticalScale() {
+        return currentVerticalScale;
     }
 
     /**

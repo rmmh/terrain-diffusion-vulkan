@@ -29,7 +29,8 @@ MC = build.MC
 CACHE = build.CACHE
 MANIFEST = 'https://piston-meta.mojang.com/mc/game/version_manifest_v2.json'
 EXPECTED = 'scale=3 (10 m per block), continent_size=×1.50, climate_zone_size=×2.00, ocean_coverage=40%, ' \
-           'temperature_offset=+5.0 °C, precipitation_scale=×0.60, elevation_guidance=×2.00, climate_guidance=×0.50'
+           'temperature_offset=+5.0 °C, precipitation_scale=×0.60, elevation_guidance=×2.00, climate_guidance=×0.50, ' \
+           'vertical_exaggeration=×1.00'
 
 
 def get(url, file, sha1=None):

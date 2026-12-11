@@ -31,6 +31,6 @@ public abstract class CreateWorldScreenMixin {
   private void terrainDiffusion$markWorldType(CallbackInfo ci) {
     Optional<?> preset = ((WorldGenSettingsComponentAccess) worldGenSettingsComponent).terrainDiffusion$preset();
     boolean ours = WorldSettingsScreen.PRESET != null && preset.isPresent() && preset.get() == WorldSettingsScreen.PRESET;
-    WorldTypes.markNewWorld(ours ? WorldTypes.scaleType(WorldSettings.pendingOrDefaults().scale()) : null);
+    WorldTypes.markNewWorld(ours ? WorldTypes.scaleType(WorldSettings.pendingOrDefaults().heightTier()) : null);
   }
 }

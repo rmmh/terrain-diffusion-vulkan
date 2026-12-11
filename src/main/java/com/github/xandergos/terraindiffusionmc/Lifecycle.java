@@ -76,7 +76,7 @@ public final class Lifecycle {
 
     /** The overworld is loaded, with its seed and saved generation settings. */
     public static void overworldLoaded(long seed, WorldSettings settings) {
-        WorldScaleManager.setCurrentScale(settings.scale());
+        WorldScaleManager.setCurrentScale(settings.scale(), settings.verticalExaggeration());
         LocalTerrainProvider.init(seed, settings);
         LOG.info("Terrain Diffusion world settings: {}", settings.describe());
         worldReady.countDown();

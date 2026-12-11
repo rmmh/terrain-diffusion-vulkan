@@ -37,6 +37,6 @@ public abstract class WorldTypeMixin {
       }
     }
     boolean structures = !"false".equalsIgnoreCase(properties.getProperty("generate-structures", "true"));
-    cir.setReturnValue(WorldTypes.create(registries, seed, structures, false, WorldTypes.scaleType(TerrainDiffusionConfig.newWorldSettings().scale())));
+    cir.setReturnValue(WorldTypes.create(registries, seed, structures, false, WorldTypes.scaleType(TerrainDiffusionConfig.newWorldSettings().heightTier())));
   }
 }

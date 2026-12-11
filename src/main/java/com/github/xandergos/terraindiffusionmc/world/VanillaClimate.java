@@ -60,7 +60,7 @@ public final class VanillaClimate {
      */
     private static float[] coastKnots() {
         float metresPerBlock = com.github.xandergos.terraindiffusionmc.pipeline.WorldPipelineModelConfig.nativeResolution()
-                / WorldScaleManager.getCurrentScale();
+                / WorldScaleManager.getVerticalScale();
         float[] k = coastKnots;
         if (k[BEACH_KNOT] != metresPerBlock) {
             k = ELEV_C.clone();

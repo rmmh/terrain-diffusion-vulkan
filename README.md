@@ -88,6 +88,9 @@ the climate; everything else is vanilla:
 - **Per-world settings.** Continent and climate-zone size, ocean coverage, temperature and precipitation shifts,
   and how closely the model follows its large-scale maps are all adjustable per world (Customize, or `world.*` on
   servers). The defaults reproduce the model's own configuration.
+- **Vertical exaggeration.** Real terrain is gentler than vanilla's. Vertical exaggeration (×1 to ×3) multiplies
+  heights above sea level and steepens every slope without changing the map; scale × exaggeration is capped at 6 by
+  Minecraft's build height. At scale 2, ×2 doubles mountain heights and doubles the share of slopes steeper than 30°.
 - **Exact surface.** Vanilla interpolates terrain density over 4×8×4-block cells, which turned smooth slopes into
   square terraces along the cell grid. The surface is now corrected column by column to the model's exact height;
   caves below it are unchanged.

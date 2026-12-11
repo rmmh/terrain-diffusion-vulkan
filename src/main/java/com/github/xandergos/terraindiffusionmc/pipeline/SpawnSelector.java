@@ -81,7 +81,7 @@ public final class SpawnSelector {
         if (best.get(0).tier > 2) return place(best.get(0).x, best.get(0).z, best.get(0).yaw, why);
 
         // Check candidates on the real terrain, skipping any within view of one already checked.
-        float resolution = WorldPipelineModelConfig.nativeResolution() / scale;
+        float resolution = WorldPipelineModelConfig.nativeResolution() / WorldScaleManager.getVerticalScale(); // vertical
         List<Candidate> checked = new ArrayList<>();
         Check bestCheck = null;
         Candidate bestCandidate = best.get(0);
