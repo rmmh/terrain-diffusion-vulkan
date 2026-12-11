@@ -22,4 +22,13 @@ public abstract class BiomeMixin {
     if (!hasPrecipitation()) cir.setReturnValue(Biome.Precipitation.NONE);
     else if (getBaseTemperature() >= 0.15F) cir.setReturnValue(Biome.Precipitation.RAIN);
   }
+
+  /**
+   * Nor altitude ice: freezing (and snow) also test warmEnoughToRain, which uses the altitude-cooled temperature.
+   * The model's climate already includes altitude, so a biome warm enough for rain is warm enough at any height.
+   */
+  @Inject(method = "warmEnoughToRain", at = @At("HEAD"), cancellable = true)
+  private void terrainDiffusion$noAltitudeIce(CallbackInfoReturnable<Boolean> cir) {
+    if (getBaseTemperature() >= 0.15F) cir.setReturnValue(true);
+  }
 }
