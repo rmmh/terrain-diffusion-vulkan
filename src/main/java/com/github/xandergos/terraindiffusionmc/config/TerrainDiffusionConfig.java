@@ -65,7 +65,7 @@ public final class TerrainDiffusionConfig {
      * but an error if none is found), or the path of a CBLAS library to load.
      */
     public static String cpuBlas() {
-        return readString("inference.cpu_blas", "off");
+        return readString("inference.cpu_blas", "auto");
     }
 
     /** TCP port for the local terrain explorer HTTP server. */

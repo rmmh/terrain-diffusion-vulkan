@@ -78,7 +78,7 @@ The Linux loader lists `VK_KHR_portability_enumeration`, so it's now enabled the
 selection are unchanged. Server smoke test (`mc/verify.py`, 26.4 Fabric): PASS in 16.5 s, `Vulkan: NVIDIA GeForce
 RTX 5070 Ti, NV2`.
 
-## Optional: CPU GEMMs through a system BLAS (`inference.cpu_blas`, default `off`)
+## Optional: CPU GEMMs through a system BLAS (`inference.cpu_blas`, default `auto`)
 
 This is for when inference runs on the CPU: older Minecraft releases on a Mac, dedicated servers, and machines with
 no Vulkan. `nn/cpu/Blas.java` loads a CBLAS with JNA:
@@ -161,5 +161,5 @@ D=/tmp/terrain-diffusion-mc                               # weights in $D/st, re
    ./gradlew nnTest -q -Pterraindiffusion.cpu.blas=auto -PnnArgs="$D/st $D/ref cpu-blas coarse base decoder --iters 4"
    ./gradlew nnTest -q -Pterraindiffusion.cpu.blas=auto -Pterraindiffusion.cpu.blasThreading=java -PnnArgs="$D/st $D/ref cpu-blas base --iters 4"
    ```
-   If Accelerate is clearly faster, consider making `inference.cpu_blas=auto` the default on macOS.
+   `inference.cpu_blas=auto` is the default; if Accelerate turns out slower than the Java kernel, use `off` on macOS.
 6. Write the numbers into this file.
