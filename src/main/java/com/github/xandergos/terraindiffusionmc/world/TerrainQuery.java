@@ -27,7 +27,7 @@ public final class TerrainQuery {
 
     /** What a {@code terrain-diffusion-mc:terrain_diffusion} density function returns ({@code "output"} field). */
     public enum Output {
-        /** (surfaceY - y) * scale: the terrain shape, positive underground. */
+        /** (surfaceY - y - 0.5) * scale: the terrain shape, positive underground (solid below surfaceY). */
         DENSITY,
         /** Surface Y. */
         HEIGHT,
@@ -76,8 +76,11 @@ public final class TerrainQuery {
     public static float sample(Output output, float scale, int x, int y, int z) {
         switch (output) {
             case DENSITY: {
+                // Zero half a block above the top solid block (y = surface - 1), never at a block: generation adds
+                // corrections to this (see mc/datagen.py exact_surface), and float rounding at an exact zero made
+                // y = surface solid in ~12% of columns.
                 int surface = surfaceY(x, z);
-                return (surface == Integer.MIN_VALUE ? MIN_Y - y : surface - y) * scale;
+                return ((surface == Integer.MIN_VALUE ? MIN_Y : surface) - y - 0.5f) * scale;
             }
             case HEIGHT: {
                 int surface = surfaceY(x, z);
