@@ -88,6 +88,16 @@ the climate; everything else is vanilla:
 - **Per-world settings.** Continent and climate-zone size, ocean coverage, temperature and precipitation shifts,
   and how closely the model follows its large-scale maps are all adjustable per world (Customize, or `world.*` on
   servers). The defaults reproduce the model's own configuration.
+- **Exact surface.** Vanilla interpolates terrain density over 4×8×4-block cells, which turned smooth slopes into
+  square terraces along the cell grid. The surface is now corrected column by column to the model's exact height;
+  caves below it are unchanged.
+- **Caves under highlands.** Noodle caves and the flat spaghetti layer follow the surface wherever it is above
+  y 100, so plateaus hundreds of blocks up still have caves near the surface.
+- **Faster fill.** Vanilla fills every chunk up to the build limit, and these worlds are 800–2000 blocks tall. The
+  fill now stops just above the highest surface a chunk can reach, which cuts server chunk generation time by
+  9–29% depending on the release.
+- **No altitude ice.** The model's temperature already accounts for altitude, so lakes high in temperate biomes no
+  longer freeze.
 - **Snow depth.** Snow lies deeper the colder the ground: one layer where it barely settles, up to a snow block
   with seven layers on top below -12 °C.
 - **Spawn with a view.** The spawn search ranks land near the origin on the coarse map, then checks the best spots
@@ -159,6 +169,21 @@ Model repositories and revisions are pinned in `gradle.properties` (`nn_model_*`
   build time.
 - `tools/server_smoke_test.sh <server dir> <mod jar>` runs an end-to-end test on a dedicated server in under a
   minute; `mc/verify.py` and `mc/loom/verify.py` do the same across releases and loaders.
+
+## Credits
+
+- [Alexander Goslin](https://github.com/xandergos) made Terrain Diffusion, its models, and the
+  [original mod](https://github.com/xandergos/terrain-diffusion-mc) this one is forked from.
+- Derek Vawdrey's [terrain-diffusion-plus](https://github.com/derekvawdrey/terrain-diffusion-plus): the bounded
+  terrain fill ([b22dc97](https://github.com/derekvawdrey/terrain-diffusion-plus/commit/b22dc976ca06a7a884239582ea00f99f2e57dd21))
+  and temperature-dependent snow depth
+  ([be2aee8](https://github.com/derekvawdrey/terrain-diffusion-plus/commit/be2aee8ee2489f5c532790bf437083446eceb31a)),
+  which builds on [Alesrr/terra-diffusion](https://github.com/Alesrr/terra-diffusion).
+- Concurrency fixes adapted from [SirHacksalot](https://github.com/SirHacksalot/terrain-diffusion-mc)
+  ([1a8d5be](https://github.com/SirHacksalot/terrain-diffusion-mc/commit/1a8d5be80ef7c8fa146aa82baf892736c27bd05e))
+  and [AlvionTech](https://github.com/AlvionTech/terrain-diffusion-mc)
+  ([db316ec](https://github.com/AlvionTech/terrain-diffusion-mc/commit/db316ec21b7f5d87decdb8ce8f775887cbdecc3e)).
+- Contributors to the original mod are listed in [CONTRIBUTORS.md](CONTRIBUTORS.md).
 
 ## License
 
