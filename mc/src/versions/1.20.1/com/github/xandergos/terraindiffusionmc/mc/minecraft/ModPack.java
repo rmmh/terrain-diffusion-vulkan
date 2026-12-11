@@ -26,7 +26,6 @@ import net.minecraft.server.packs.resources.IoSupplier;
  * {@code terrain-diffusion-mc/packs/<adapter>/} with an index.
  */
 public final class ModPack extends AbstractPackResources {
-  private static final String ROOT = "terrain-diffusion-mc/packs/__ADAPTER_NAMESPACE__/";
   private static final List<String> FILES = readIndex();
   private static final Set<String> NAMESPACES = namespaces();
 
@@ -42,16 +41,7 @@ public final class ModPack extends AbstractPackResources {
   }
 
   private static List<String> readIndex() {
-    try (InputStream in = ModPack.class.getResourceAsStream("/" + ROOT + "index.txt")) {
-      if (in == null) throw new FileNotFoundException(ROOT + "index.txt");
-      List<String> files = new ArrayList<>();
-      try (BufferedReader r = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8))) {
-        for (String line; (line = r.readLine()) != null; ) if (!line.isBlank()) files.add(line.trim());
-      }
-      return files;
-    } catch (IOException e) {
-      throw new UncheckedIOException(e);
-    }
+    return PackFiles.files();
   }
 
   /** Namespaces below data/ (from "data/<namespace>/..."). */
@@ -62,12 +52,8 @@ public final class ModPack extends AbstractPackResources {
   }
 
   private static IoSupplier<InputStream> resource(String path) {
-    if (ModPack.class.getResource("/" + ROOT + path) == null) return null;
-    return () -> {
-      InputStream in = ModPack.class.getResourceAsStream("/" + ROOT + path);
-      if (in == null) throw new FileNotFoundException(path);
-      return in;
-    };
+    if (!PackFiles.has(path)) return null;
+    return () -> PackFiles.open(path);
   }
 
   @Override

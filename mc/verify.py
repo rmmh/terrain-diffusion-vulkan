@@ -22,6 +22,7 @@ import subprocess
 import threading
 import time
 import urllib.request
+import zipfile
 
 import build
 
@@ -144,6 +145,20 @@ def forceload_command(log_text):
     x0, z0 = ((x - 8) >> 4) << 4, ((z - 8) >> 4) << 4
     return f'forceload add {x0} {z0} {x0 + 31} {z0 + 31}'
 
+def expected_namespace(minecraft, jar):
+    """The adapter this release should select: from the jar's adapters.json (the universal jar shares one adapter
+    between releases whose code is identical), else the one build.py made for it."""
+    try:
+        with zipfile.ZipFile(jar) as z:
+            entry = json.loads(z.read('terrain-diffusion-mc/adapters.json')).get(minecraft)
+    except (OSError, KeyError, zipfile.BadZipFile, json.JSONDecodeError):
+        entry = None
+    for a in entry if isinstance(entry, list) else [entry] if entry else []:
+        if 'mapping' not in a or a.get('mapping') == 'mojang':  # 26.x runs Mojang names on every loader
+            return a['namespace']
+    return VERSIONS[minecraft]['namespace']
+
+
 def verify(minecraft, name, jar, args, reports):
     root, launch = prepare(minecraft, name, args)
     for stale in (root / 'mods').glob('terrain-diffusion-*.jar'):
@@ -188,7 +203,7 @@ def verify(minecraft, name, jar, args, reports):
             process.kill()
             process.wait()
     output = log_path.read_text(errors='replace')
-    namespace = VERSIONS[minecraft]['namespace']
+    namespace = expected_namespace(minecraft, jar)
     checks = {
         'adapter': f'TERRAIN_DIFFUSION_ADAPTER minecraft={minecraft} namespace={namespace}' in output,
         'backend': 'Terrain diffusion inference backend:' in output,

@@ -42,8 +42,7 @@ public final class TerrainDiffusionBiomeSource extends BiomeSource {
           Codec.LONG.fieldOf("seed").stable().forGetter(s -> s.seed))
       .apply(i, i.stable(TerrainDiffusionBiomeSource::new)));
 
-  private static final String TABLE_PATH =
-      "/terrain-diffusion-mc/packs/__ADAPTER_NAMESPACE__/data/terrain-diffusion-mc/terrain_diffusion/biome_parameters.json";
+  private static final String TABLE_PATH = "data/terrain-diffusion-mc/terrain_diffusion/biome_parameters.json";
   /** Per entry: [min, max] of temperature, humidity, continentalness, erosion, weirdness, then offset. */
   private static final int STRIDE = 11;
   private static final Table TABLE = Table.load();
@@ -210,8 +209,7 @@ public final class TerrainDiffusionBiomeSource extends BiomeSource {
     }
 
     static Table load() {
-      try (InputStream in = TerrainDiffusionBiomeSource.class.getResourceAsStream(TABLE_PATH)) {
-        if (in == null) throw new IllegalStateException("missing " + TABLE_PATH);
+      try (InputStream in = PackFiles.open(TABLE_PATH)) {
         return new Table(new JsonParser().parse(new InputStreamReader(in, StandardCharsets.UTF_8)).getAsJsonObject());
       } catch (java.io.IOException e) {
         throw new IllegalStateException("cannot read " + TABLE_PATH, e);

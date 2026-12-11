@@ -20,6 +20,7 @@ written once per loader, covering all of its releases.
 Without --skip-build it first runs `mc/build.py build` and `./gradlew mcJars mcFabricJar`.
 """
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -78,6 +79,102 @@ def class_major(data):
     return int.from_bytes(data[6:8], 'big')
 
 
+# ---------------------------------------------------------------------------------------------------------------------
+# Deduplication: adapters that are the same code in different namespaces, and pack files repeated across releases.
+
+def _utf8_entries(data):
+    """Yields (start, end) byte ranges of the class file's CONSTANT_Utf8 strings (after their length field)."""
+    count, pos, i = int.from_bytes(data[8:10], 'big'), 10, 1
+    sizes = {3: 4, 4: 4, 5: 8, 6: 8, 7: 2, 8: 2, 9: 4, 10: 4, 11: 4, 12: 4, 15: 3, 16: 2, 17: 4, 18: 4, 19: 2, 20: 2}
+    while i < count:
+        tag = data[pos]
+        if tag == 1:
+            n = int.from_bytes(data[pos + 1:pos + 3], 'big')
+            yield pos + 3, pos + 3 + n
+            pos += 3 + n
+        else:
+            pos += 1 + sizes[tag]
+        if tag in (5, 6):
+            i += 1  # longs and doubles take two slots
+        i += 1
+
+
+def _normalized(name, data, ns):
+    """The entry with its namespace replaced by a placeholder: class constant-pool strings, or any other text."""
+    pattern = re.compile(rb'(?<=[./])' + re.escape(ns.encode()) + rb'(?=[./])')
+    if not name.endswith('.class'):
+        return pattern.sub(b'@NS@', data)
+    out, last = bytearray(), 0
+    for start, end in _utf8_entries(data):
+        text = pattern.sub(b'@NS@', data[start:end])
+        out += data[last:start - 2] + len(text).to_bytes(2, 'big') + text
+        last = end
+    return bytes(out + data[last:])
+
+
+def _namespace_files(merged, ns):
+    prefixes = (PKG + ns + '/', PKG + 'adapters/' + ns + '/', 'terrain-diffusion-mc/packs/' + ns + '/')
+    return {n: n.replace('/' + ns + '/', '/@NS@/') for n in merged if n.startswith(prefixes)}
+
+
+def share_identical_adapters(merged, adapters):
+    """
+    Adapters whose classes and packs are identical apart from their namespace (26.1, 26.1.1 and 26.1.2, say) keep
+    only the first: the others' adapters.json entries point at it.
+    """
+    entries = [a for v in adapters.values() for a in (v if isinstance(v, list) else [v])]
+    kept, alias = {}, {}
+    for a in entries:
+        ns = a['namespace']
+        if ns in alias or ns in kept.values():
+            continue
+        files = _namespace_files(merged, ns)
+        key = (a.get('mapping'), tuple(a.get('mixins', [])), tuple(a.get('client', [])),
+               tuple(sorted((rel, hashlib.sha1(_normalized(n, merged[n], ns)).hexdigest()) for n, rel in files.items())))
+        if key in kept:
+            alias[ns] = kept[key]
+            for n in files:
+                del merged[n]
+        else:
+            kept[key] = ns
+    for a in entries:
+        if a['namespace'] in alias:
+            a['namespace'] = alias[a['namespace']]
+    return alias
+
+
+def share_pack_files(merged):
+    """Stores pack files that several adapters carry once, under packs/shared/, with index.txt lines pointing there."""
+    packs = 'terrain-diffusion-mc/packs/'
+    indexed = set()  # only files the index lists can be redirected; root files (pack.mcmeta) stay put
+    for n in [n for n in merged if n.startswith(packs) and n.endswith('/index.txt')]:
+        root = n[:-len('index.txt')]
+        indexed.update(root + line.strip() for line in merged[n].decode().splitlines() if line.strip())
+    by_hash = {}
+    for n in indexed:
+        if n in merged:
+            by_hash.setdefault(hashlib.sha1(merged[n]).hexdigest(), []).append(n)
+    moved = {}
+    for digest, names in by_hash.items():
+        if len(names) < 2:
+            continue
+        stored = 'shared/' + digest[:16] + Path(names[0]).suffix
+        merged[packs + stored] = merged[names[0]]
+        for n in names:
+            moved[n] = stored
+            del merged[n]
+    for n in [n for n in merged if n.startswith(packs) and n.endswith('/index.txt')]:
+        ns_root = n[:-len('index.txt')]
+        lines = []
+        for line in merged[n].decode().splitlines():
+            path = line.strip()
+            if path and '\t' not in path and ns_root + path in moved:
+                line = path + '\t' + moved[ns_root + path]
+            lines.append(line)
+        merged[n] = ('\n'.join(lines) + '\n').encode()
+    return len(moved), len({v for v in moved.values()})
+
+
 def assemble():
     jars = [(p, read(p)) for p in inputs()]
     merged, owner = {}, {}
@@ -122,6 +219,9 @@ def assemble():
 
     releases = sorted(per_release, key=release_key)
     adapters = {r: per_release[r][0] if len(per_release[r]) == 1 else per_release[r] for r in releases}
+    shared = share_identical_adapters(merged, adapters)
+    copies, stored = share_pack_files(merged)
+    print(f'shared adapters: {shared or "none"}; pack files: {copies} copies stored as {stored}')
     merged[ADAPTERS] = (json.dumps(adapters, indent=2) + '\n').encode()
     by_loader = {l: [r for r in releases if l in loaders_of[r]] for l in ('fabric', 'forge', 'neoforge')}
 
@@ -153,15 +253,15 @@ def assemble():
     merged['pack.mcmeta'] = (json.dumps(PACK_MCMETA, indent=2) + '\n').encode()
 
     tmp = OUT.with_suffix('.jar.part')
-    with zipfile.ZipFile(tmp, 'w', zipfile.ZIP_DEFLATED) as z:
+    with zipfile.ZipFile(tmp, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         for name in sorted(merged, key=lambda n: (n != 'META-INF/MANIFEST.MF', n)):
             info = zipfile.ZipInfo(name, date_time=(1980, 2, 1, 0, 0, 0))
             info.compress_type = zipfile.ZIP_DEFLATED
             info.external_attr = 0o644 << 16
-            z.writestr(info, merged[name])
+            z.writestr(info, merged[name], compresslevel=9)
     tmp.replace(OUT)
-    namespaces = sum(len(v) if isinstance(v, list) else 1 for v in adapters.values())
-    print(f'{OUT}: {OUT.stat().st_size} bytes, {namespaces} adapters')
+    namespaces = len({a['namespace'] for v in adapters.values() for a in (v if isinstance(v, list) else [v])})
+    print(f'{OUT}: {OUT.stat().st_size} bytes, {namespaces} adapters for {len(adapters)} releases')
     for loader, rs in by_loader.items():
         print(f'  {loader}: {", ".join(rs)}')
 

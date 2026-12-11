@@ -28,7 +28,6 @@ import net.minecraft.server.packs.repository.RepositorySource;
  * under {@code terrain-diffusion-mc/packs/<adapter>/} with an index.
  */
 public final class ModPack implements PackResources {
-  private static final String ROOT = "terrain-diffusion-mc/packs/__ADAPTER_NAMESPACE__/";
   private static final String NAME = "terrain-diffusion-mc:worldgen";
   private static final List<String> FILES = readIndex();
   private static final Set<String> NAMESPACES = namespaces();
@@ -40,16 +39,7 @@ public final class ModPack implements PackResources {
   };
 
   private static List<String> readIndex() {
-    try (InputStream in = ModPack.class.getResourceAsStream("/" + ROOT + "index.txt")) {
-      if (in == null) throw new FileNotFoundException(ROOT + "index.txt");
-      List<String> files = new ArrayList<>();
-      try (BufferedReader r = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8))) {
-        for (String line; (line = r.readLine()) != null; ) if (!line.isBlank()) files.add(line.trim());
-      }
-      return files;
-    } catch (IOException e) {
-      throw new UncheckedIOException(e);
-    }
+    return PackFiles.files();
   }
 
   private static Set<String> namespaces() {
@@ -59,9 +49,7 @@ public final class ModPack implements PackResources {
   }
 
   private static InputStream open(String path) throws IOException {
-    InputStream in = ModPack.class.getResourceAsStream("/" + ROOT + path);
-    if (in == null) throw new FileNotFoundException(path);
-    return in;
+    return PackFiles.open(path);
   }
 
   private static String path(PackType type, ResourceLocation id) {
