@@ -141,6 +141,43 @@ def away_from_valleys(weirdness, fmt):
     return add(mul(0.85, weirdness), mul(0.15, clamp(mul(1000.0, weirdness))))
 
 
+def exact_surface(final_density, fmt):
+    """Vanilla interpolates final_density over 4x8x4-block cells, so our smooth surface becomes bilinear within each
+    cell and its one-block terraces run straight along the cell grid (square artifacts). Add, outside the
+    interpolation, the part of our surface density the interpolation loses: S - interpolated(S), which moves the
+    zero crossing back to the exact surface height of every column; S is clamped, so the correction vanishes more
+    than 8 blocks from the surface."""
+    mul, add = ops(fmt)
+    found = []
+
+    def visit(node):
+        if isinstance(node, dict):
+            if node.get('type') in ('minecraft:interpolated', 'minecraft:upscale') and not found:
+                found.append(node)
+                key = 'input' if 'input' in node else 'argument'
+                inner = node[key]
+                # 26.3+ put vanilla's 0.64 multiplier inside the interpolation; earlier releases outside it.
+                factor = 1.0
+                if isinstance(inner, dict) and inner.get('type') == 'minecraft:mul':
+                    consts = [v for v in inner.values() if isinstance(v, (int, float))]
+                    factor = consts[0] if consts else 1.0
+                # Clamped to +-1 (8 blocks either side of the surface): deeper the correction is 0, so caves and
+                # aquifers keep vanilla's interpolated shapes.
+                surface = {'type': 'minecraft:clamp', 'input': density(SLOPED_CHEESE_SCALE), 'min': -1.0, 'max': 1.0}
+                smoothed = dict(node, **{key: copy.deepcopy(surface)})
+                correction = add(copy.deepcopy(surface), mul(-1.0, smoothed))
+                return add(node, mul(factor, correction) if factor != 1.0 else correction)
+            return {k: visit(v) for k, v in node.items()}
+        if isinstance(node, list):
+            return [visit(n) for n in node]
+        return node
+
+    out = visit(final_density)
+    if not found:
+        raise SystemExit('final_density has no interpolated/upscale node')
+    return out
+
+
 def noise_settings(vanilla, fmt):
     """Vanilla's overworld noise settings with Terrain Diffusion's terrain shape and climate; everything else
     (surface rules, caves, aquifers, ore veins, biome selection) is vanilla."""
@@ -158,6 +195,7 @@ def noise_settings(vanilla, fmt):
     for key, share in VANILLA_NOISE_SHARE.items():
         router[key] = add(ours(key), mul(share, vanilla_climate[key]))
     router['ridges'] = away_from_valleys(router['ridges'], fmt)
+    router['final_density'] = exact_surface(router['final_density'], fmt)
     if fmt == 'v1_18':
         router['preliminary_surface_level'] = copy.deepcopy(HEIGHT)
     elif fmt == 'v26_3':
