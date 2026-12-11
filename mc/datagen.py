@@ -141,6 +141,70 @@ def away_from_valleys(weirdness, fmt):
     return add(mul(0.85, weirdness), mul(0.15, clamp(mul(1000.0, weirdness))))
 
 
+# Vanilla ties two cave types to absolute height: noodle caves exist only for -60 <= y < 321, and the 2D spaghetti
+# layer is placed by a y gradient over -64..320. Vanilla's surface is rarely above ~200, so its caves fill the column
+# up to the surface; under our highlands (often y 300-1500) the top hundreds of blocks had almost none. Above
+# CAVE_SURFACE these follow the column's surface instead: shift = max(0, surface - CAVE_SURFACE).
+CAVE_SURFACE = 100
+NOODLE_MIN_Y = -60
+
+
+def cave_ops(fmt):
+    mul, add = ops(fmt)
+    a, b = ('argument1', 'argument2') if fmt == 'v1_18' else ('left', 'right')
+    lo = lambda x, y: {'type': 'minecraft:min', a: x, b: y}
+    hi = lambda x, y: {'type': 'minecraft:max', a: x, b: y}
+    return mul, add, lo, hi
+
+
+def surface_relative_caves(vanilla, node, fmt):
+    """Inline vanilla's noodle and 2D spaghetti caves with their height limits measured from the surface (above)."""
+    mul, add, lo, hi = cave_ops(fmt)
+    shift = hi(add(ours('height'), -float(CAVE_SURFACE)), 0.0)
+    y = 'minecraft:y'
+    shifted_y = add(y, mul(-1.0, shift))
+    # Noodles keep their lower limit and extend the upper one by shift: max(y - shift, min(y, -60)) is in
+    # [-60, 321) exactly when -60 <= y < 321 + shift.
+    noodle_y = hi(shifted_y, lo(y, float(NOODLE_MIN_Y)))
+
+    def gradient(n):
+        """A y gradient (clamped) evaluated at y - shift."""
+        if n.get('type') == 'minecraft:y_clamped_gradient':
+            y0, y1, v0, v1 = n['from_y'], n['to_y'], n['from_value'], n['to_value']
+        else:
+            y0, y1, v0, v1 = n['from_coordinate'], n['to_coordinate'], n['from_value'], n['to_value']
+        t = {'type': 'minecraft:clamp', 'input': add(copy.deepcopy(shifted_y), -float(y0)), 'min': 0.0,
+             'max': float(y1 - y0)}
+        return add(float(v0), mul((v1 - v0) / (y1 - y0), t))
+
+    def transform(n, kind):
+        if isinstance(n, dict):
+            t = n.get('type')
+            if kind == 'spaghetti_2d' and (t == 'minecraft:y_clamped_gradient' or
+                                           (t == 'minecraft:gradient' and n.get('axis') == 'y')):
+                return gradient(n)
+            return {k: transform(v, kind) for k, v in n.items()}
+        if isinstance(n, list):
+            return [transform(v, kind) for v in n]
+        if n == y and kind == 'noodle':
+            return copy.deepcopy(noodle_y)
+        return n
+
+    def visit(n):
+        if isinstance(n, str):
+            for kind in ('noodle', 'spaghetti_2d'):
+                if n == f'minecraft:overworld/caves/{kind}':
+                    return transform(vanilla.load('worldgen/density_function', f'overworld/caves/{kind}'), kind)
+            return n
+        if isinstance(n, dict):
+            return {k: visit(v) for k, v in n.items()}
+        if isinstance(n, list):
+            return [visit(v) for v in n]
+        return n
+
+    return visit(node)
+
+
 def exact_surface(final_density, fmt):
     """Vanilla interpolates final_density over 4x8x4-block cells, so our smooth surface becomes bilinear within each
     cell and its one-block terraces run straight along the cell grid (square artifacts). Add, outside the
@@ -195,7 +259,7 @@ def noise_settings(vanilla, fmt):
     for key, share in VANILLA_NOISE_SHARE.items():
         router[key] = add(ours(key), mul(share, vanilla_climate[key]))
     router['ridges'] = away_from_valleys(router['ridges'], fmt)
-    router['final_density'] = exact_surface(router['final_density'], fmt)
+    router['final_density'] = exact_surface(surface_relative_caves(vanilla, router['final_density'], fmt), fmt)
     if fmt == 'v1_18':
         router['preliminary_surface_level'] = copy.deepcopy(HEIGHT)
     elif fmt == 'v26_3':
