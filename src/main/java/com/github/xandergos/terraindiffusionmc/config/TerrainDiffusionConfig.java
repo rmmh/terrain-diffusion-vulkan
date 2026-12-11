@@ -59,6 +59,15 @@ public final class TerrainDiffusionConfig {
         return n > 0 ? n : def;
     }
 
+    /**
+     * Optional: CPU inference GEMMs through a system BLAS. "off" (default: the built-in Java kernel), "auto"
+     * (Accelerate on macOS, an installed OpenBLAS / MKL / BLIS elsewhere, else the Java kernel), "on" (same as auto,
+     * but an error if none is found), or the path of a CBLAS library to load.
+     */
+    public static String cpuBlas() {
+        return readString("inference.cpu_blas", "off");
+    }
+
     /** TCP port for the local terrain explorer HTTP server. */
     public static int explorerPort() {
         return readInt("explorer.port", DEFAULT_EXPLORER_PORT);

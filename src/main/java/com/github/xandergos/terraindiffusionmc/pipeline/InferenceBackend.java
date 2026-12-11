@@ -3,13 +3,15 @@ package com.github.xandergos.terraindiffusionmc.pipeline;
 import com.github.xandergos.terraindiffusionmc.config.TerrainDiffusionConfig;
 import com.github.xandergos.terraindiffusionmc.nn.Ops;
 import com.github.xandergos.terraindiffusionmc.nn.UNet;
+import com.github.xandergos.terraindiffusionmc.nn.cpu.Blas;
 import com.github.xandergos.terraindiffusionmc.nn.cpu.CpuOps;
 import com.github.xandergos.terraindiffusionmc.nn.vk.VulkanOps;
 import com.github.xandergos.terraindiffusionmc.Logs;
 import org.slf4j.Logger;
 
 /**
- * Process-wide neural network backend: Vulkan compute when available, otherwise the pure-Java CPU backend.
+ * Process-wide neural network backend: Vulkan compute when available, otherwise the CPU backend (Java, with its
+ * GEMMs on a system BLAS when one is available: see {@code inference.cpu_blas}).
  * All access is serialized; in practice inference runs on the single terrain-diffusion inference thread.
  */
 public final class InferenceBackend {
@@ -30,6 +32,9 @@ public final class InferenceBackend {
         String device = TerrainDiffusionConfig.inferenceDevice();
         if (!device.equals("cpu")) {
             try {
+                // macOS: a MoltenVK copied out of Minecraft's LWJGL natives jar goes here (see VulkanDevice).
+                com.github.xandergos.terraindiffusionmc.nn.vk.VulkanDevice.setNativeCacheDir(
+                        ModelAssetManager.resolveAssetPath("natives"));
                 VulkanOps.ConvPath path = VulkanOps.parsePath(TerrainDiffusionConfig.vulkanConvPath());
                 VulkanOps v = VulkanOps.create(TerrainDiffusionConfig.vulkanDevice(), path);
                 ops = v;
@@ -45,8 +50,17 @@ public final class InferenceBackend {
         }
         if (ops == null) {
             int threads = TerrainDiffusionConfig.cpuThreads();
-            ops = new CpuOps(threads);
-            description = "CPU, " + threads + " threads";
+            Blas blas = null;
+            try {
+                blas = Blas.load(TerrainDiffusionConfig.cpuBlas());
+            } catch (RuntimeException | LinkageError e) {
+                // inference.cpu_blas=on or an explicit library that can't be used.
+                throw new IllegalStateException("inference.cpu_blas: " + e.getMessage()
+                        + ". Set inference.cpu_blas=off to use the built-in CPU code.", e);
+            }
+            CpuOps cpu = new CpuOps(threads, blas);
+            ops = cpu;
+            description = "CPU, " + threads + " threads, " + cpu.describeKernel();
         }
         LOG.info("Terrain diffusion inference backend: {}", description);
     }

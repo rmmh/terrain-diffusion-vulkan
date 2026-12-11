@@ -16,7 +16,7 @@ import java.util.function.Supplier;
  * Development harness: runs each model on reference inputs, compares against reference outputs
  * (produced by ONNX Runtime) and reports timings.
  *
- * <p>Usage: {@code NnSelfTest <modelsDir> <refDir> <cpu|vulkan[-auto|-f32|-khr|-nv2]> [cases...] [--iters N]}
+ * <p>Usage: {@code NnSelfTest <modelsDir> <refDir> <cpu|cpu-blas|vulkan[-auto|-f32|-khr|-nv2]> [cases...] [--iters N]}
  * where a case is a model name or {@code <model>_<variant>} (e.g. {@code base_b4}).
  * where modelsDir contains {@code <name>_model/config.json} and safetensors, and refDir contains
  * {@code <name>.bin} files: int32 count, then per array int32 ndim, int32 dims[], float32 data.
@@ -38,12 +38,22 @@ public final class NnSelfTest {
         Supplier<Ops> opsFactory;
         if (backend.equals("cpu")) {
             opsFactory = () -> new CpuOps(CpuOps.defaultThreads());
+        } else if (backend.equals("cpu-blas")) {
+            // BLAS from -Dterraindiffusion.cpu.blas=auto|on|<library path> (default "on": fail if none is found).
+            opsFactory = () -> {
+                int threads = CpuOps.defaultThreads();
+                var blas = com.github.xandergos.terraindiffusionmc.nn.cpu.Blas.load(
+                        System.getProperty("terraindiffusion.cpu.blas", "on"));
+                CpuOps c = new CpuOps(threads, blas);
+                System.out.println("CPU: " + c.describeKernel() + ", " + threads + " threads");
+                return c;
+            };
         } else if (backend.startsWith("vulkan")) {
             // vulkan | vulkan-auto | vulkan-f32 | vulkan-khr | vulkan-nv2
             String path = backend.contains("-") ? backend.substring(backend.indexOf('-') + 1) : "auto";
             opsFactory = () -> vulkanOps(path);
         } else {
-            throw new IllegalArgumentException("backend: cpu | vulkan[-auto|-f32|-khr|-nv2]");
+            throw new IllegalArgumentException("backend: cpu | cpu-blas | vulkan[-auto|-f32|-khr|-nv2]");
         }
         Ops ops = opsFactory.get();
         boolean allOk = true;

@@ -1,0 +1,165 @@
+# macOS: the Vulkan backend on MoltenVK
+
+Status (2026-12-10): prepared and checked on Linux; **not yet run on a Mac.** The checklist at the end is what to run
+when one is available.
+
+## How it works
+
+On macOS the existing Vulkan backend runs on **MoltenVK** (Vulkan on Metal). We don't bundle or download MoltenVK.
+`VulkanDevice.loadLibrary` looks for Vulkan in this order:
+
+1. **`terraindiffusion.vulkan.library`**, if set: an explicit loader or `libMoltenVK.dylib` path. MoltenVK exports
+   `vkGetInstanceProcAddr` itself, so it can be loaded directly.
+2. **A system Khronos loader**, `libvulkan.1.dylib`, looked up by name, then in `/usr/local/lib` (LunarG Vulkan SDK)
+   and `/opt/homebrew/lib` (Homebrew `vulkan-loader`; dlopen's default path doesn't include it on Apple Silicon).
+3. **The MoltenVK that Minecraft ships.** 26.2+ clients list `org.lwjgl:lwjgl-vulkan:<ver>:natives-macos` and
+   `natives-macos-arm64`, whose jar holds `macos/{arm64,x64}/org/lwjgl/vulkan/libMoltenVK.dylib` (3.8 MB, signed,
+   arm64-only or x64-only per jar). `nn/vk/MoltenVk.java` tries these in order:
+   - a copy LWJGL already extracted, under `org.lwjgl.system.SharedLibraryExtractPath` (the launcher sets it to
+     `<natives>/lwjgl`), `org.lwjgl.librarypath` or `java.library.path`. If Minecraft's renderer already loaded it,
+     dlopen returns that same instance;
+   - otherwise the dylib read from the natives jar on the classpath (context, mod and system class loaders), copied
+     to `terrain-diffusion-vulkan-models/natives/moltenvk/<sha256 prefix>/libMoltenVK.dylib` and loaded with JNA.
+     The copy is content-addressed, so each LWJGL version gets its own file and an existing copy is reused.
+4. **Otherwise the CPU backend** (with `inference.device=auto`). The warning reads "No Vulkan on this Mac: no Vulkan
+   loader … and no MoltenVK from Minecraft (shipped by 26.2+ clients, not by older releases or dedicated servers)".
+   - Minecraft 1.17.1–26.1.x clients and **all dedicated servers** have no MoltenVK, so they use the CPU unless the
+     user installs the Vulkan SDK or Homebrew `molten-vk` + `vulkan-loader`.
+
+Portability, also in `VulkanDevice`:
+- **Instance:** `VK_KHR_portability_enumeration` and `VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR` are set when
+  the loader lists the extension, on any OS. Without them the Khronos loader hides MoltenVK. When MoltenVK is loaded
+  directly it doesn't list the extension and doesn't need the flag; asking for an extension that isn't listed would
+  fail `vkCreateInstance`. That's why enabling it is conditional and not just "on macOS".
+- **Device:** `VK_KHR_portability_subset` is enabled whenever the device advertises it, as the spec requires.
+
+**Conv path:** MoltenVK has no `VK_KHR_cooperative_matrix` or `VK_NV_cooperative_matrix2` (checked in the LWJGL
+3.4.3 and MoltenVK 1.4.2 binaries), so `caps.khrUsable()` and `caps.nv2Usable()` are false and `VulkanOps` picks
+**F32**: `conv_f32` with fp32 activations, plus the fp32 modulation, pixelnorm, resample, attention and split-K
+reduce shaders. On the RTX 5070 Ti, forcing that selection with `-Pterraindiffusion.vulkan.coopmat=false` picks F32
+and passes, with the same accuracy and speed as `vulkan-f32`.
+
+## Shaders vs Metal (SPIRV-Cross, checked here)
+
+`tools/apple/spirv_to_msl.sh` translates every shipped `.spv` to MSL the way MoltenVK does: MSL 3.0, bindings 0–4 to
+`buffer(0..4)`, push constants to `buffer(8)`, simdgroup size 32. On macOS it also compiles each result with
+`xcrun metal`. Result with SPIRV-Cross git 41c2648:
+
+| shader | MSL | threadgroup mem | threads | used on MoltenVK |
+|---|---|---|---|---|
+| conv_f32 | ok | 8 KB | 256 | yes |
+| conv_splitk_reduce | ok | 0 | 256 | yes |
+| attention | ok | 16.3 KB | 64 | yes |
+| modulation | ok | 13 KB | 256 | yes |
+| pixelnorm | ok | 0 | 256 | yes |
+| resample | ok | 0 | 256 | yes |
+| `*_f16` variants of the above | ok | same | same | no (fp16 activations are only used with coopmat paths) |
+| conv_cm_khr, conv_cm_khr_direct | fail at MSL 3.0: "Cooperative matrices require MSL 3.1" | – | – | no (no coopmat extension) |
+| conv_cm_nv2, conv_cm_nv2t | fail: NV coopmat2 / tensor addressing unsupported | – | – | no (NVIDIA only) |
+
+Every shader MoltenVK would run is under Metal's 32 KB threadgroup limit and uses ≤256 threads, with no subgroup
+ops, atomics or 64-bit types, at most 5 storage buffers and a ≤64-byte push-constant block. The `_f16` shaders only
+need `storageBuffer16BitAccess`. **No shader needed changes.** The only check left is the real Metal compile and
+each pipeline's `maxTotalThreadsPerThreadgroup` (register pressure can push it below 256), which only a Mac can do.
+
+## Linux: unchanged
+
+`nnTest` on the RTX 5070 Ti after the changes (min ms of 5; relRMS vs the ONNX Runtime reference, same as NN_OPT.md):
+
+| case | NV2 (auto) | relRMS | F32 (`coopmat=false`, the MoltenVK selection) | relRMS |
+|---|---|---|---|---|
+| coarse | 2.0 | 4.9e-4 | 3.4 | 4.9e-6 |
+| base_b1 | 10.3 | 6.9e-4 | 26.5 | 2.3e-4 |
+| base B=3 | 23.4 | 6.8e-4 | 69.5 | 2.5e-4 |
+| base_b4 | 31.2 | 5.1e-4 | 90.9 | 1.7e-4 |
+| decoder | 16.9 | 1.5e-3 | 42.7 | 1.5e-5 |
+
+The Linux loader lists `VK_KHR_portability_enumeration`, so it's now enabled there too. The device list and
+selection are unchanged. Server smoke test (`mc/verify.py`, 26.4 Fabric): PASS in 16.5 s, `Vulkan: NVIDIA GeForce
+RTX 5070 Ti, NV2`.
+
+## Optional: CPU GEMMs through a system BLAS (`inference.cpu_blas`, default `off`)
+
+This is for when inference runs on the CPU: older Minecraft releases on a Mac, dedicated servers, and machines with
+no Vulkan. `nn/cpu/Blas.java` loads a CBLAS with JNA:
+- macOS: Accelerate, whose `cblas_sgemm` uses the AMX/SME matrix units;
+- elsewhere: OpenBLAS, MKL or BLIS.
+
+`CpuOps` then does its convolutions this way:
+- im2col into native memory over the pixels of the whole batch;
+- `sgemm` with the folded `[cout][K]` weights as is (row-major, no transposes);
+- the fused epilogue in Java.
+
+Values:
+- `off` (default): the Java kernel, as before.
+- `auto`: use a BLAS if one is found. Under `auto` only a library that identifies as optimized is accepted. The
+  reference netlib `libcblas` took 4.8 s for a coarse forward, against 75 ms for the Java kernel.
+- `on`: like `auto`, but an error if none is found.
+- a path to a CBLAS library.
+
+Each library must pass a small `sgemm` self-test before use. Threading: with OpenBLAS/MKL/BLIS, the BLAS is set to
+1 thread and the Java pool runs tiles; with Accelerate, one call per chunk on its own threads.
+`-Dterraindiffusion.cpu.blasThreading=java|blas` overrides this.
+
+Measured on a Ryzen 9 5950X, 30 threads, OpenBLAS 0.3.34, min of 5 runs, on a shared machine:
+
+| case | Java kernel (ms) | OpenBLAS (ms) | speedup |
+|---|---|---|---|
+| coarse | 74.9 | 35.9 | 2.1× |
+| base_b1 | 619.8 | 350.9 | 1.8× |
+| base B=3 | 1663.6 | 836.9 | 2.0× |
+| base_b4 | 2564.0 | 1152.2 | 2.2× |
+| decoder | 1179.6 | 767.3 | 1.5× |
+
+- Accuracy is identical to the Java kernel: relRMS 5.7e-5 / 2.3e-4 / 2.6e-4 / 1.6e-4 / 2.5e-4.
+- MKL 2026.2 (16 threads) was similar to OpenBLAS. The ILP64 build and the explicit netlib path also pass.
+- With BLAS's own threading, OpenBLAS was slower than the Java kernel on the loaded machine: its spinning barriers
+  stall when cores are oversubscribed. That's why OpenBLAS/MKL/BLIS run single-threaded tiles on the Java pool.
+
+Test with `./gradlew nnTest -Pterraindiffusion.cpu.blas=<auto|path> -PnnArgs="… cpu-blas …"`.
+
+## Mac checklist
+
+Record the chip, macOS version and Minecraft version with each result.
+
+```bash
+export JAVA_HOME=$(/usr/libexec/java_home -v 21)       # brew install openjdk@21
+brew install shaderc spirv-cross                          # glslc for compileShaders; spirv-cross for step 1
+D=/tmp/terrain-diffusion-mc                               # weights in $D/st, references in $D/ref (NN_OPT.md "How to test")
+```
+
+1. **Metal compile of the shaders** (expected: everything except `conv_cm_*` says "MSL ok, metal ok"):
+   ```bash
+   ./gradlew compileShaders && tools/apple/spirv_to_msl.sh spirv-cross $D/msl
+   ```
+2. **MoltenVK from Minecraft's LWJGL jar, no SDK installed** (expected: log `Using MoltenVK from …`, conv path F32,
+   all cases OK):
+   ```bash
+   J=$(find ~/Library/Application\ Support/minecraft/libraries/org/lwjgl/lwjgl-vulkan -name '*natives-macos-arm64.jar' | head -1)
+   unzip -o "$J" 'macos/*' -d $D/lwjgl
+   ./gradlew nnTest -q -Pterraindiffusion.vulkan.library=$D/lwjgl/macos/arm64/org/lwjgl/vulkan/libMoltenVK.dylib \
+     -PnnArgs="$D/st $D/ref vulkan coarse base_b1 base base_b4 decoder --iters 5"
+   ```
+   If a pipeline fails to create, check the shader's `maxTotalThreadsPerThreadgroup` (above) and the
+   `MVK_CONFIG_LOG_LEVEL=3` output.
+3. **Through the Khronos loader** (`brew install molten-vk vulkan-loader`, or the LunarG SDK). Expected: the same
+   results, with the portability flag enabled. Also run once with
+   `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation` (SDK) and check that it reports no errors:
+   ```bash
+   ./gradlew nnTest -q -PnnArgs="$D/st $D/ref vulkan coarse base_b1 base base_b4 decoder --iters 5"
+   ./gradlew nnTest -q -Pterraindiffusion.vulkan.profile=true -PnnArgs="$D/st $D/ref vulkan base --iters 3"
+   ```
+4. **In game**, on a 26.2+ client (Fabric or NeoForge) with no SDK installed:
+   - The log must show `Terrain diffusion inference backend: Vulkan: Apple M…, F32`.
+   - `terrain-diffusion-vulkan-models/natives/moltenvk/…/libMoltenVK.dylib` must exist, unless LWJGL's extracted copy
+     was used. That copy only exists if the game itself uses Vulkan.
+   - Create a world and fly around.
+   - Then repeat on a pre-26.2 client: expect the CPU fallback warning.
+5. **CPU fallback with Accelerate** (expected: OK; compare speeds):
+   ```bash
+   ./gradlew nnTest -q -PnnArgs="$D/st $D/ref cpu coarse base decoder --iters 4"
+   ./gradlew nnTest -q -Pterraindiffusion.cpu.blas=auto -PnnArgs="$D/st $D/ref cpu-blas coarse base decoder --iters 4"
+   ./gradlew nnTest -q -Pterraindiffusion.cpu.blas=auto -Pterraindiffusion.cpu.blasThreading=java -PnnArgs="$D/st $D/ref cpu-blas base --iters 4"
+   ```
+   If Accelerate is clearly faster, consider making `inference.cpu_blas=auto` the default on macOS.
+6. Write the numbers into this file.

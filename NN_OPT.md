@@ -235,7 +235,7 @@ Earlier history (base b3): 149 ms (fp32 v1) → 99 (NV2) → 75 (tap-major divis
   (`com.github.xandergos.terraindiffusionmc`), mixin config names, bundled `terrain-diffusion-mc.properties` defaults and the
   data/asset namespace `terrain-diffusion-mc` (world preset `terrain-diffusion-mc:terrain_diffusion`) were deliberately
   kept to avoid git rename noise, so it can't be installed together with the original mod. Nothing migrates from the ONNX versions.
-- Still open: macOS (MoltenVK) and CPU backend speed.
+- Still open: macOS (MoltenVK support is in place but untested on hardware, see APPLE.md) and CPU backend speed (optional BLAS path: `inference.cpu_blas`, APPLE.md).
 
 ## Gotchas
 - Gradle and Loom need **JDK 21** (`JAVA_HOME=/usr/lib/jvm/java-21-openjdk`); the system default is JDK 27.

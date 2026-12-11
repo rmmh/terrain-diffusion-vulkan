@@ -4,6 +4,7 @@ import com.github.xandergos.terraindiffusionmc.nn.ConvWeight;
 import com.github.xandergos.terraindiffusionmc.nn.Modulation;
 import com.github.xandergos.terraindiffusionmc.nn.Ops;
 import com.github.xandergos.terraindiffusionmc.nn.Tensor;
+import com.sun.jna.Memory;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -22,6 +23,14 @@ import java.util.concurrent.Future;
  * <p>Convolutions use L1-blocked im2col + a 4x2 FMA micro-kernel with weights lazily packed as
  * {@code [cout/4][K][4]} so weight reads are contiguous and HotSpot C2 SuperWord auto-vectorizes
  * the inner loop to 256-bit AVX2 FMA instructions.
+ *
+ * <p>With a {@link Blas} (Accelerate on macOS, OpenBLAS / MKL / BLIS elsewhere) the GEMMs go to
+ * {@code cblas_sgemm} instead: im2col into native memory over pixels spanning the batch,
+ * {@code C[cout][pixels] = W[cout][K] * B[K][pixels]} (row-major, the folded weight layout as is, no
+ * transposes), then the fused epilogue in Java. Two threading modes: {@link #convBlasTiled} (Java pool,
+ * single-threaded BLAS calls; default when the BLAS thread count can be set) and {@link #convBlas} (one call
+ * per chunk on BLAS's own threads; default for Accelerate). {@code -Dterraindiffusion.cpu.blasThreading=java|blas}
+ * overrides.
  */
 public final class CpuOps implements Ops, AutoCloseable {
 
@@ -30,6 +39,24 @@ public final class CpuOps implements Ops, AutoCloseable {
     /** Target floats for packed B slice in L1d (24 KB leaves headroom for cBuf & weights in 32 KB L1d). */
     private static final int L1_B_FLOATS = 6 * 1024;
     private static final boolean PROFILE = Boolean.getBoolean("terraindiffusion.cpu.profile");
+    /** Max floats in one native im2col chunk (B matrix) for the BLAS path; 8M floats = 32 MB. */
+    private static final long BLAS_CHUNK_FLOATS = Long.getLong("terraindiffusion.cpu.blasChunkFloats", 8L << 20);
+
+    /** Max floats in one task's native im2col tile when the Java pool drives single-threaded BLAS calls; 1M = 4 MB. */
+    private static final long BLAS_TILE_FLOATS = Long.getLong("terraindiffusion.cpu.blasTileFloats", 1L << 20);
+
+    /** Optional system BLAS for the conv GEMMs; null = the Java micro-kernel. */
+    private final Blas blas;
+    /**
+     * true: the Java pool runs many single-threaded sgemm calls in parallel (pixel tiles x cout splits, BLAS thread
+     * count set to 1). false: one multithreaded sgemm per pixel chunk, with BLAS's own threads.
+     */
+    private final boolean blasJavaThreads;
+    private final ThreadLocal<BlasScratch> blasScratch = ThreadLocal.withInitial(BlasScratch::new);
+    /** BLAS path: native im2col (B) and GEMM output (C) buffers, grown on demand. */
+    private Memory blasB, blasC;
+    private java.nio.FloatBuffer blasBView, blasCView;
+    private final ThreadLocal<float[][]> rowLocal = ThreadLocal.withInitial(() -> new float[1][0]);
 
     private final ForkJoinPool pool;
     private final boolean ownsPool;
@@ -37,10 +64,32 @@ public final class CpuOps implements Ops, AutoCloseable {
     private final Map<Integer, ArrayDeque<float[]>> bufferPool = new HashMap<>();
     private final ThreadLocal<Scratch> scratchLocal = ThreadLocal.withInitial(Scratch::new);
 
-    private long tPrep, tConv, tPixelNorm;
+    private long tPrep, tConv, tPixelNorm, tIm2col, tGemm, tEpi;
     private int nConv;
 
     private record ConcatView(Tensor a, float sa, Tensor b, float sb) {}
+
+    /** BLAS path: the folded [cout][K] weights as is (row-major A), in native memory. */
+    private record BlasWeight(Memory data) {}
+
+    /** Per-thread native im2col (B) and GEMM output (C) tiles for the Java-threaded BLAS mode. */
+    private static final class BlasScratch {
+        Memory b, c;
+        java.nio.FloatBuffer bv, cv;
+        float[] row = new float[0];
+
+        void ensure(long bFloats, long cFloats, int rowLen) {
+            if (b == null || b.size() < 4 * bFloats) {
+                b = new Memory(4 * bFloats);
+                bv = b.getByteBuffer(0, b.size()).order(java.nio.ByteOrder.nativeOrder()).asFloatBuffer();
+            }
+            if (c == null || c.size() < 4 * cFloats) {
+                c = new Memory(4 * cFloats);
+                cv = c.getByteBuffer(0, c.size()).order(java.nio.ByteOrder.nativeOrder()).asFloatBuffer();
+            }
+            if (row.length < rowLen) row = new float[rowLen];
+        }
+    }
 
     /** Weights repacked as [cout/4][K][4] for full 4-channel blocks, followed by any tail rows as [rem][K]. */
     private record CpuWeight(float[] data, int cout, int Ktot) {}
@@ -73,6 +122,28 @@ public final class CpuOps implements Ops, AutoCloseable {
     }
 
     public CpuOps(int threads) {
+        this(threads, null);
+    }
+
+    /** @param blas BLAS for the convolution GEMMs, or null for the pure-Java kernel. */
+    public CpuOps(int threads, Blas blas) {
+        this.blas = blas;
+        // "java": Java threads, single-threaded BLAS calls. "blas": one call at a time with BLAS's own threads.
+        // "auto" (default): "java" if the BLAS lets us set its thread count to 1 (OpenBLAS, MKL, BLIS), else "blas"
+        // (Accelerate, which has no such API before macOS 15 and runs a big call on the AMX units anyway).
+        String threading = System.getProperty("terraindiffusion.cpu.blasThreading", "auto").trim().toLowerCase();
+        boolean javaThreads = false;
+        if (blas != null) {
+            if (threading.equals("java")) {
+                blas.setThreads(1);
+                javaThreads = true;
+            } else if (threading.equals("blas")) {
+                blas.setThreads(Math.max(1, threads));
+            } else {
+                javaThreads = blas.setThreads(1);
+            }
+        }
+        this.blasJavaThreads = javaThreads;
         this.pool = new ForkJoinPool(Math.max(1, threads), p -> {
             var t = ForkJoinPool.defaultForkJoinWorkerThreadFactory.newThread(p);
             t.setName("terrain-diffusion-cpu-" + t.getPoolIndex());
@@ -80,6 +151,17 @@ public final class CpuOps implements Ops, AutoCloseable {
             return t;
         }, null, false);
         this.ownsPool = true;
+    }
+
+    /** The BLAS doing the GEMMs, or null for the Java kernel. */
+    public Blas blas() {
+        return blas;
+    }
+
+    /** "Java kernel", or the BLAS and how it is threaded, for logs. */
+    public String describeKernel() {
+        if (blas == null) return "Java kernel";
+        return blas.description() + (blasJavaThreads ? ", single-threaded calls on the Java pool" : ", BLAS threads");
     }
 
     public static int defaultThreads() {
@@ -92,14 +174,16 @@ public final class CpuOps implements Ops, AutoCloseable {
 
     @Override
     public void begin(Object key) {
-        if (PROFILE) { tPrep = tConv = tPixelNorm = 0; nConv = 0; }
+        if (PROFILE) { tPrep = tConv = tPixelNorm = tIm2col = tGemm = tEpi = 0; nConv = 0; }
     }
 
     @Override
     public void end() {
         if (PROFILE) {
-            System.out.printf("    [cpu profile] prep=%.1fms conv(%d)=%.1fms pnorm=%.1fms%n",
-                    tPrep / 1e6, nConv, tConv / 1e6, tPixelNorm / 1e6);
+            System.out.printf("    [cpu profile] prep=%.1fms conv(%d)=%.1fms pnorm=%.1fms%s%n",
+                    tPrep / 1e6, nConv, tConv / 1e6, tPixelNorm / 1e6, blas == null ? ""
+                            : String.format(" [blas: im2col=%.1fms sgemm=%.1fms epilogue=%.1fms]",
+                                    tIm2col / 1e6, tGemm / 1e6, tEpi / 1e6));
         }
     }
 
@@ -129,9 +213,19 @@ public final class CpuOps implements Ops, AutoCloseable {
     /** Packs all conv weights into the CPU kernel layout and drops the raw copies to save heap. */
     public void prepare(com.github.xandergos.terraindiffusionmc.nn.UNet model) {
         for (ConvWeight w : model.convWeights()) {
-            packedWeights(w);
+            if (blas != null) blasWeights(w);
+            else packedWeights(w);
             w.releaseHostData();
         }
+    }
+
+    private static Memory blasWeights(ConvWeight w) {
+        if (w.backendData instanceof BlasWeight bw) return bw.data;
+        float[] src = w.data;
+        Memory m = new Memory(4L * src.length);
+        m.write(0, src, 0, src.length);
+        w.backendData = new BlasWeight(m);
+        return m;
     }
 
     private static float[] packedWeights(ConvWeight w) {
@@ -255,6 +349,12 @@ public final class CpuOps implements Ops, AutoCloseable {
 
         Tensor out = make(n, cout, H, W);
         float[] dst = (float[]) out.payload;
+        if (blas != null) {
+            if (blasJavaThreads) convBlasTiled(in, w, n, cin, H, W, Hp, Wp, dst, epi, scales, scaleOff, res, wa, wb, clip);
+            else convBlas(in, w, n, cin, H, W, Hp, Wp, dst, epi, scales, scaleOff, res, wa, wb, clip);
+            if (PROFILE) { tConv += System.nanoTime() - t1; nConv++; }
+            return out;
+        }
         float[] pw = packedWeights(w);
 
         int threads = pool.getParallelism();
@@ -298,6 +398,147 @@ public final class CpuOps implements Ops, AutoCloseable {
         });
         if (PROFILE) { tConv += System.nanoTime() - t1; nConv++; }
         return out;
+    }
+
+    /**
+     * Convolution GEMMs through BLAS. Pixels of the whole batch form the N dimension (so 8x8 maps at batch 4
+     * are one GEMM, not four), split into chunks so the native im2col buffer stays under
+     * {@link #BLAS_CHUNK_FLOATS}. Per chunk: im2col rows in parallel on the Java pool, one {@code sgemm}
+     * (BLAS threads), then the epilogue rows in parallel. K order is ci-major (k = ci * taps + t), which is the
+     * folded weight's own [cout][cin][k][k] order, so the weights are used without repacking.
+     */
+    private void convBlas(float[] in, ConvWeight w, int n, int cin, int H, int W, int Hp, int Wp, float[] dst,
+                          int epi, float[] scales, int scaleOff, float[] res, float wa, float wb, float clip) {
+        int k = w.k, taps = k * k, Ktot = cin * taps, cout = w.cout;
+        int HW = H * W, NP = n * HW;
+        Memory wm = blasWeights(w);
+        int chunks = (int) Math.max(1, ((long) Ktot * NP + BLAS_CHUNK_FLOATS - 1) / BLAS_CHUNK_FLOATS);
+        int chunk = (NP + chunks - 1) / chunks;
+        ensureBlasBuffers((long) Ktot * chunk, (long) cout * chunk);
+        final java.nio.FloatBuffer bv = blasBView, cv = blasCView;
+        for (int p0 = 0; p0 < NP; p0 += chunk) {
+            final int fp0 = p0, len = Math.min(chunk, NP - p0);
+            long t0 = PROFILE ? System.nanoTime() : 0;
+            parallelFor(Ktot, kk -> packBRowNative(in, bv, kk * len, fp0, len, cin, H, W, HW, Hp, Wp, k, taps, kk));
+            long t1 = PROFILE ? System.nanoTime() : 0;
+            blas.sgemm(cout, len, Ktot, wm, Ktot, blasB, len, false, blasC, len);
+            long t2 = PROFILE ? System.nanoTime() : 0;
+            if (PROFILE) { tIm2col += t1 - t0; tGemm += t2 - t1; }
+            parallelFor(cout, m -> {
+                float[][] holder = rowLocal.get();
+                if (holder[0].length < len) holder[0] = new float[len];
+                float[] row = holder[0];
+                cv.get(m * len, row, 0, len);
+                writeEpilogueRow(row, m, dst, cout, HW, fp0, len, epi, scales, scaleOff, res, wa, wb, clip);
+            });
+            if (PROFILE) tEpi += System.nanoTime() - t2;
+        }
+    }
+
+    /**
+     * As {@link #convBlas}, but parallelized in Java: tasks of (pixel tile x output-channel range), each doing its own
+     * im2col, a single-threaded sgemm and the epilogue. Tolerates a busy machine much better than BLAS's own
+     * thread pool, whose spinning barriers stall when cores are oversubscribed (as they are next to Minecraft).
+     */
+    private void convBlasTiled(float[] in, ConvWeight w, int n, int cin, int H, int W, int Hp, int Wp, float[] dst,
+                               int epi, float[] scales, int scaleOff, float[] res, float wa, float wb, float clip) {
+        int k = w.k, taps = k * k, Ktot = cin * taps, cout = w.cout;
+        int HW = H * W, NP = n * HW;
+        Memory wm = blasWeights(w);
+        int threads = pool.getParallelism();
+        // Two tasks per thread for load balance, capped by the per-task im2col size.
+        int nr = (int) Math.min(NP, Math.max(16, Math.min(BLAS_TILE_FLOATS / Ktot, (NP + 2L * threads - 1) / (2L * threads))));
+        int tiles = (NP + nr - 1) / nr;
+        int coSplits = 1;
+        if (tiles < 2 * threads && cout >= 32) coSplits = Math.min(cout / 16, (2 * threads + tiles - 1) / tiles);
+        int coPer = (((cout + coSplits - 1) / coSplits) + 7) & ~7;
+        int fCoSplits = (cout + coPer - 1) / coPer;
+        parallelFor(tiles * fCoSplits, task -> {
+            int cs = task % fCoSplits, tile = task / fCoSplits;
+            int p0 = tile * nr, len = Math.min(nr, NP - p0);
+            int m0 = cs * coPer, m1 = Math.min(cout, m0 + coPer), mc = m1 - m0;
+            BlasScratch sc = blasScratch.get();
+            sc.ensure((long) Ktot * len, (long) mc * len, len);
+            for (int kk = 0; kk < Ktot; kk++) {
+                packBRowNative(in, sc.bv, kk * len, p0, len, cin, H, W, HW, Hp, Wp, k, taps, kk);
+            }
+            blas.sgemm(mc, len, Ktot, wm.share(4L * m0 * Ktot), Ktot, sc.b, len, false, sc.c, len);
+            float[] row = sc.row;
+            for (int m = m0; m < m1; m++) {
+                sc.cv.get((m - m0) * len, row, 0, len);
+                writeEpilogueRow(row, m, dst, cout, HW, p0, len, epi, scales, scaleOff, res, wa, wb, clip);
+            }
+        });
+    }
+
+    private void ensureBlasBuffers(long bFloats, long cFloats) {
+        if (blasB == null || blasB.size() < 4 * bFloats) {
+            blasB = new Memory(4 * bFloats);
+            blasBView = blasB.getByteBuffer(0, blasB.size()).order(java.nio.ByteOrder.nativeOrder()).asFloatBuffer();
+        }
+        if (blasC == null || blasC.size() < 4 * cFloats) {
+            blasC = new Memory(4 * cFloats);
+            blasCView = blasC.getByteBuffer(0, blasC.size()).order(java.nio.ByteOrder.nativeOrder()).asFloatBuffer();
+        }
+    }
+
+    /** im2col of one K row (k = ci * taps + t) for pixels [p0, p0 + len) of the batch, into {@code bv} at {@code off}. */
+    private static void packBRowNative(float[] in, java.nio.FloatBuffer bv, int off, int p0, int len,
+                                       int cin, int H, int W, int HW, int Hp, int Wp, int k, int taps, int kidx) {
+        int plane = Hp * Wp;
+        int imgStride = cin * plane;
+        int ci = kidx / taps;
+        int t = kidx - ci * taps;
+        int ky = t / k, kx = t - ky * k;
+        int b = p0 / HW;
+        int yx = p0 - b * HW;
+        int rem = len, dstPos = off;
+        if (k == 1) {
+            // Unpadded planes: whole runs per image.
+            while (rem > 0) {
+                int take = Math.min(rem, HW - yx);
+                bv.put(dstPos, in, b * imgStride + ci * plane + yx, take);
+                dstPos += take; rem -= take; b++; yx = 0;
+            }
+            return;
+        }
+        int y = yx / W, x = yx - y * W;
+        while (rem > 0) {
+            int inBase = b * imgStride + ci * plane;
+            while (rem > 0 && y < H) {
+                int take = Math.min(rem, W - x);
+                bv.put(dstPos, in, inBase + (y + ky) * Wp + (x + kx), take);
+                dstPos += take; rem -= take; x = 0; y++;
+            }
+            b++; y = 0; x = 0;
+        }
+    }
+
+    /** Writes output channel {@code m} of GEMM row {@code row} (pixels [p0, p0 + len) of the batch) with the epilogue. */
+    private static void writeEpilogueRow(float[] row, int m, float[] dst, int cout, int HW, int p0, int len,
+                                         int epi, float[] scales, int scaleOff,
+                                         float[] res, float wa, float wb, float clip) {
+        int b = p0 / HW;
+        int yx = p0 - b * HW;
+        int rem = len, srcPos = 0;
+        while (rem > 0) {
+            int take = Math.min(rem, HW - yx);
+            int off = (b * cout + m) * HW + yx;
+            if (epi == 0) {
+                System.arraycopy(row, srcPos, dst, off, take);
+            } else if (epi == 1) {
+                float sc = scales[scaleOff + b * cout + m];
+                for (int j = 0; j < take; j++) dst[off + j] = mpSiluFast(row[srcPos + j] * sc);
+            } else if (clip > 0f) {
+                for (int j = 0; j < take; j++) {
+                    float v = Math.fma(row[srcPos + j], wb, res[off + j] * wa);
+                    dst[off + j] = Math.max(-clip, Math.min(clip, v));
+                }
+            } else {
+                for (int j = 0; j < take; j++) dst[off + j] = Math.fma(row[srcPos + j], wb, res[off + j] * wa);
+            }
+            srcPos += take; rem -= take; b++; yx = 0;
+        }
     }
 
     /** Fast mp_silu(v) = v / (1 + exp(-v)) / 0.596 using a minimax degree-4 2^f polynomial (rel err ~1e-6). */
@@ -745,6 +986,8 @@ public final class CpuOps implements Ops, AutoCloseable {
     public void close() {
         bufferPool.clear();
         prepBuf = new float[0];
+        blasB = blasC = null;
+        blasBView = blasCView = null;
         if (ownsPool) pool.shutdownNow();
     }
 }

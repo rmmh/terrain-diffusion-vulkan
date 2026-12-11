@@ -65,6 +65,8 @@ public final class VulkanDevice implements AutoCloseable {
     static final String EXT_COOPMAT_KHR = "VK_KHR_cooperative_matrix";
     static final String EXT_COOPMAT2_NV = "VK_NV_cooperative_matrix2";
     static final String EXT_SUBGROUP_SIZE_CONTROL = "VK_EXT_subgroup_size_control";
+    static final String EXT_PORTABILITY_ENUMERATION = "VK_KHR_portability_enumeration";
+    static final String EXT_PORTABILITY_SUBSET = "VK_KHR_portability_subset";
 
     /** Number of storage-buffer bindings in the single descriptor set layout shared by all kernels. */
     public static final int BINDINGS = 5;
@@ -163,31 +165,66 @@ public final class VulkanDevice implements AutoCloseable {
     // Creation
     // =====================================================================================
 
+    /** Where a MoltenVK copied out of Minecraft's LWJGL natives jar goes (macOS); see {@link #setNativeCacheDir}. */
+    private static volatile java.nio.file.Path nativeCacheDir;
+
+    /** Sets the directory for extracted native libraries (the mod passes a folder under the game directory). */
+    public static void setNativeCacheDir(java.nio.file.Path dir) {
+        nativeCacheDir = dir;
+    }
+
     private static synchronized void loadLibrary() {
         if (library != null) return;
         List<String> names = new ArrayList<>();
+        // Explicit loader or ICD path, e.g. a libMoltenVK.dylib (which exports vkGetInstanceProcAddr itself).
+        String explicit = System.getProperty("terraindiffusion.vulkan.library");
+        if (explicit != null && !explicit.isBlank()) names.add(explicit.trim());
         if (Platform.isWindows()) {
             names.add("vulkan-1");
         } else if (Platform.isMac()) {
+            // 1. A system Khronos loader (Vulkan SDK in /usr/local/lib, or Homebrew vulkan-loader), which finds
+            //    MoltenVK through its ICD json. dlopen's default fallback path doesn't include Homebrew's
+            //    /opt/homebrew/lib on Apple Silicon, hence the absolute paths.
             names.add("vulkan.1");
-            names.add("vulkan");
-            names.add("MoltenVK");
+            names.add("/usr/local/lib/libvulkan.1.dylib");
+            names.add("/opt/homebrew/lib/libvulkan.1.dylib");
         } else {
             names.add("libvulkan.so.1");
             names.add("vulkan");
         }
-        UnsatisfiedLinkError last = null;
+        if (tryLoad(names)) return;
+        if (Platform.isMac()) {
+            // 2. The MoltenVK that Minecraft 26.2+ clients ship with LWJGL (3. otherwise the caller falls back to CPU).
+            java.nio.file.Path cache = nativeCacheDir != null ? nativeCacheDir
+                    : java.nio.file.Path.of(System.getProperty("java.io.tmpdir"),
+                    "terrain-diffusion-vulkan-" + System.getProperty("user.name", "user"));
+            List<String> mvk = new ArrayList<>();
+            for (java.nio.file.Path p : MoltenVk.candidates(cache.resolve("moltenvk"))) mvk.add(p.toString());
+            if (tryLoad(mvk)) {
+                LOG.info("Using MoltenVK from {}", library.getFile() != null ? library.getFile() : mvk);
+                return;
+            }
+            throw new UnsupportedOperationException("No Vulkan on this Mac: no Vulkan loader (Vulkan SDK / Homebrew "
+                    + "vulkan-loader) and no MoltenVK from Minecraft (shipped by 26.2+ clients, not by older "
+                    + "releases or dedicated servers)");
+        }
+        throw new UnsupportedOperationException("Vulkan loader not found (" + lastLoadError + ")");
+    }
+
+    private static String lastLoadError = "";
+
+    private static boolean tryLoad(List<String> names) {
         for (String n : names) {
             try {
                 library = NativeLibrary.getInstance(n);
                 getInstanceProcAddr = library.getFunction("vkGetInstanceProcAddr");
-                return;
+                return true;
             } catch (UnsatisfiedLinkError e) {
-                last = e;
+                library = null;
+                lastLoadError = e.getMessage();
             }
         }
-        library = null;
-        throw new UnsupportedOperationException("Vulkan loader not found (" + (last == null ? "" : last.getMessage()) + ")");
+        return false;
     }
 
     private static Function procAddr(long instance, String name) {
@@ -237,8 +274,11 @@ public final class VulkanDevice implements AutoCloseable {
                 .u32(apiVersion);
         List<String> instanceExts = new ArrayList<>();
         int instanceFlags = 0;
-        if (Platform.isMac()) {
-            instanceExts.add("VK_KHR_portability_enumeration");
+        // Portability (non-conformant) implementations such as MoltenVK are only enumerated with this extension and
+        // flag. Enabled whenever the loader offers it: on macOS it's required, elsewhere it only adds devices that
+        // the scoring below can still pass over. Asking for it when it's absent would fail vkCreateInstance.
+        if (instanceExtensions().contains(EXT_PORTABILITY_ENUMERATION)) {
+            instanceExts.add(EXT_PORTABILITY_ENUMERATION);
             instanceFlags |= 0x1; // VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR
         }
         List<Object> keep = new ArrayList<>();
@@ -342,7 +382,8 @@ public final class VulkanDevice implements AutoCloseable {
                     .i32(ST_DEVICE_QUEUE_CREATE_INFO).ptr((Pointer) null).i32(0)
                     .u32(queueFamily).u32(1).ptr(Struct.floats(1f));
             List<String> deviceExts = new ArrayList<>();
-            if (Platform.isMac()) deviceExts.add("VK_KHR_portability_subset");
+            // The spec requires enabling VK_KHR_portability_subset on devices that advertise it (MoltenVK).
+            if (deviceExtensions(physicalDevice).contains(EXT_PORTABILITY_SUBSET)) deviceExts.add(EXT_PORTABILITY_SUBSET);
             // Feature chain: only what the kernels use, and only what the device reported.
             List<Memory> chain = new ArrayList<>();
             if (caps.float16) chain.add(featureStruct(ST_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES, 24, 16));
@@ -433,6 +474,24 @@ public final class VulkanDevice implements AutoCloseable {
         m.setInt(0, sType);
         m.setPointer(8, next);
         return m;
+    }
+
+    /** Instance extensions the loader (or a directly loaded ICD) offers; empty if they can't be listed. */
+    private static Set<String> instanceExtensions() {
+        Set<String> exts = new HashSet<>();
+        try {
+            Function f = procAddr(0, "vkEnumerateInstanceExtensionProperties");
+            Memory count = new Memory(4);
+            if (f.invokeInt(new Object[]{null, count, null}) != VK_SUCCESS) return exts;
+            int n = count.getInt(0);
+            if (n == 0) return exts;
+            Memory props = new Memory(260L * n); // VkExtensionProperties: char[256] name + uint32 specVersion
+            if (f.invokeInt(new Object[]{null, count, props}) < 0) return exts;
+            for (int i = 0; i < count.getInt(0); i++) exts.add(props.getString(260L * i, StandardCharsets.UTF_8.name()));
+        } catch (RuntimeException e) {
+            LOG.debug("Could not list Vulkan instance extensions: {}", e.toString());
+        }
+        return exts;
     }
 
     private Set<String> deviceExtensions(long pd) {
