@@ -28,8 +28,8 @@ import java.util.concurrent.Future;
  * {@code cblas_sgemm} instead: im2col into native memory over pixels spanning the batch,
  * {@code C[cout][pixels] = W[cout][K] * B[K][pixels]} (row-major, the folded weight layout as is, no
  * transposes), then the fused epilogue in Java. Two threading modes: {@link #convBlasTiled} (Java pool,
- * single-threaded BLAS calls; default when the BLAS thread count can be set) and {@link #convBlas} (one call
- * per chunk on BLAS's own threads; default for Accelerate). {@code -Dterraindiffusion.cpu.blasThreading=java|blas}
+ * single-threaded BLAS calls; the default, Accelerate included) and {@link #convBlas} (one call per chunk on
+ * BLAS's own threads). {@code -Dterraindiffusion.cpu.blasThreading=java|blas}
  * overrides.
  */
 public final class CpuOps implements Ops, AutoCloseable {
@@ -129,18 +129,16 @@ public final class CpuOps implements Ops, AutoCloseable {
     public CpuOps(int threads, Blas blas) {
         this.blas = blas;
         // "java": Java threads, single-threaded BLAS calls. "blas": one call at a time with BLAS's own threads.
-        // "auto" (default): "java" if the BLAS lets us set its thread count to 1 (OpenBLAS, MKL, BLIS), else "blas"
-        // (Accelerate, which has no such API before macOS 15 and runs a big call on the AMX units anyway).
+        // "auto" (default) is "java" for every BLAS. OpenBLAS/MKL/BLIS are set to 1 thread. Accelerate can't be, but
+        // Java tiles still beat its own threading on an M5 (APPLE.md): coarse 35 vs 55 ms, decoder 560 vs 750 ms.
         String threading = System.getProperty("terraindiffusion.cpu.blasThreading", "auto").trim().toLowerCase();
         boolean javaThreads = false;
         if (blas != null) {
-            if (threading.equals("java")) {
-                blas.setThreads(1);
-                javaThreads = true;
-            } else if (threading.equals("blas")) {
+            if (threading.equals("blas")) {
                 blas.setThreads(Math.max(1, threads));
             } else {
-                javaThreads = blas.setThreads(1);
+                blas.setThreads(1);
+                javaThreads = true;
             }
         }
         this.blasJavaThreads = javaThreads;

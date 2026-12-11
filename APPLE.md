@@ -1,7 +1,7 @@
 # macOS: the Vulkan backend on MoltenVK
 
-Status (2026-12-10): prepared and checked on Linux; **not yet run on a Mac.** The checklist at the end is what to run
-when one is available.
+Status (2026-12-10): checklist steps 1–3 and 5 pass on an Apple M5 (results below). Step 4, a real game client,
+is still to do; the MoltenVK-from-the-jar path it relies on was checked outside the game.
 
 ## How it works
 
@@ -62,6 +62,56 @@ ops, atomics or 64-bit types, at most 5 storage buffers and a ≤64-byte push-co
 need `storageBuffer16BitAccess`. **No shader needed changes.** The only check left is the real Metal compile and
 each pipeline's `maxTotalThreadsPerThreadgroup` (register pressure can push it below 256), which only a Mac can do.
 
+## Results on a Mac (2026-12-10)
+
+Apple M5 (4P + 6E CPU cores, 10-core GPU), MacBook Pro Mac17,2, 32 GB, macOS 27.2.1, JDK 21.0.13 (Homebrew).
+No Xcode, only the Command Line Tools. No Minecraft install: the lwjgl-vulkan natives jars came from the Linux box.
+
+1. **Metal compile.** Every shader MoltenVK uses compiles at runtime with the Metal framework
+   (`tools/apple/mslcheck.swift`, which `spirv_to_msl.sh` uses when `xcrun metal` is missing). Every pipeline
+   reports `maxTotalThreadsPerThreadgroup` = 1024 and SIMD width 32, so register pressure is no issue.
+   `conv_cm_*` fail translation, as expected.
+2. **MoltenVK from Minecraft's LWJGL 3.4.3 jar, loaded directly.** All cases OK, F32 path:
+   `api=1.3 subgroup=32[4..32] shmem=32KB fp16=true storage16=true KHR_coopmat=false`. Accuracy is the same as F32
+   on Linux: coarse 4.8e-6, base_b1 2.3e-4, base 2.5e-4, base_b4 1.7e-4, decoder 1.5e-5.
+3. **Homebrew `vulkan-loader` 1.4.350 + `molten-vk` 1.4.1.** Same results. MoltenVK is enumerated, so the
+   portability flag works. Not run under the validation layer (not installed).
+4. **Jar path outside the game.** With the `natives-macos-arm64` jar on the classpath, `MoltenVk.candidates`
+   extracts the dylib once to `<cache>/0ff7685e584df2de/libMoltenVK.dylib` and reuses it on the next lookup.
+   - The copy is byte-identical, `codesign -v` passes, and it has no quarantine xattr (only `com.apple.provenance`).
+   - Without the jar there are no candidates.
+   - nnTest on the extracted copy passes.
+
+**Speed** (ms, min of 6, two repetitions within ~2%, run back to back on a machine with a background load of ~5):
+
+| case | MoltenVK F32 | Accelerate, Java tiles (default) | Accelerate, BLAS threads | Java kernel |
+|---|---|---|---|---|
+| coarse | 20 | 20 | 30 | 68 |
+| base_b1 | 151 | 193 | 174 | 580 |
+| base B=3 | 430 | 503 | 482 | 1775 |
+| base_b4 | 567 | 633 | 615 | 2447 |
+| decoder | 263 | 346 | 423 | 1158 |
+
+- **MoltenVK is the fastest backend, but not by much.** The biggest convs reach about 0.9 TFLOPS, roughly 20% of
+  the GPU's fp32 peak. That's the same efficiency the scalar `conv_f32` kernel gets on the RTX 5070 Ti, so it isn't
+  MoltenVK overhead.
+  - Profile for base B=3: conv 636 ms, split-K reduce 28 ms, everything else < 6 ms.
+  - The first run of a plan costs about 2 s: MoltenVK compiles MSL and builds pipelines.
+  - Uploading the base weights takes 1.4–2 s.
+- **Where more speed would come from:** `simdgroup_matrix`, or the M5's per-core neural accelerators through Metal
+  4 tensor ops. Neither is reachable through MoltenVK 1.4.x, which has no `VK_KHR_cooperative_matrix`. SPIRV-Cross
+  can already emit KHR coopmat as MSL 3.1, so a later MoltenVK may expose it, and then `conv_cm_khr` would apply.
+- **Accelerate is 2.9–3.5× the Java kernel and within 1.0–1.3× of the GPU.** That's a good fallback for
+  dedicated servers and pre-26.2 clients.
+- **Accelerate threading.** With Java-pool tiles (now `auto`'s choice for Accelerate too):
+  - coarse is 33% faster and the decoder 18% faster than with Accelerate's own threading;
+  - base is 4–10% slower.
+  
+  A latent tile costs 2 base calls plus 1 decoder call, and coarse runs 20 steps, so Java tiles come out ahead
+  overall.
+- **Thread count.** An earlier, noisier sweep found 4–6 threads as fast as 8 or faster. The matrix units are
+  shared per cluster, so beyond about 6 threads only im2col and the epilogue gain. The default stays as is.
+
 ## Linux: unchanged
 
 `nnTest` on the RTX 5070 Ti after the changes (min ms of 5; relRMS vs the ONNX Runtime reference, same as NN_OPT.md):
@@ -97,8 +147,8 @@ Values:
 - `on`: like `auto`, but an error if none is found.
 - a path to a CBLAS library.
 
-Each library must pass a small `sgemm` self-test before use. Threading: with OpenBLAS/MKL/BLIS, the BLAS is set to
-1 thread and the Java pool runs tiles; with Accelerate, one call per chunk on its own threads.
+Each library must pass a small `sgemm` self-test before use. Threading: by default the Java pool runs tiles of
+single-threaded calls (OpenBLAS/MKL/BLIS are set to 1 thread; Accelerate can't be, and is still faster this way).
 `-Dterraindiffusion.cpu.blasThreading=java|blas` overrides this.
 
 Measured on a Ryzen 9 5950X, 30 threads, OpenBLAS 0.3.34, min of 5 runs, on a shared machine:
@@ -115,6 +165,8 @@ Measured on a Ryzen 9 5950X, 30 threads, OpenBLAS 0.3.34, min of 5 runs, on a sh
 - MKL 2026.2 (16 threads) was similar to OpenBLAS. The ILP64 build and the explicit netlib path also pass.
 - With BLAS's own threading, OpenBLAS was slower than the Java kernel on the loaded machine: its spinning barriers
   stall when cores are oversubscribed. That's why OpenBLAS/MKL/BLIS run single-threaded tiles on the Java pool.
+- Accelerate's thread count can't be set, but Java-pool tiles still beat one big call on its own threads on the
+  M5 (above), so `auto` uses them there too.
 
 Test with `./gradlew nnTest -Pterraindiffusion.cpu.blas=<auto|path> -PnnArgs="… cpu-blas …"`.
 
@@ -125,6 +177,7 @@ Record the chip, macOS version and Minecraft version with each result.
 ```bash
 export JAVA_HOME=$(/usr/libexec/java_home -v 21)       # brew install openjdk@21
 brew install shaderc spirv-cross                          # glslc for compileShaders; spirv-cross for step 1
+                                                          # (Xcode optional: without it step 1 compiles via Metal at runtime)
 D=/tmp/terrain-diffusion-mc                               # weights in $D/st, references in $D/ref (NN_OPT.md "How to test")
 ```
 
