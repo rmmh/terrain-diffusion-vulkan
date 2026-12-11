@@ -221,7 +221,7 @@ public final class LocalTerrainProvider {
             long newlyComputedWindowCount = computedWindowCountAfter - computedWindowCountBefore;
             int regionWidth = j2 - j1;
             int regionHeight = i2 - i1;
-            LOG.info(
+            LOG.debug(
                     "Terrain Diffusion ({}) finished generating region {}x{} ({} newly computed windows)",
                     InferenceBackend.describe(), regionWidth, regionHeight, newlyComputedWindowCount);
             CACHE.put(key, new CacheEntry(data, new AtomicLong(CACHE_CLOCK.incrementAndGet())));
@@ -234,7 +234,7 @@ public final class LocalTerrainProvider {
         if (existing == null) {
             int regionWidth = j2 - j1;
             int regionHeight = i2 - i1;
-            LOG.info(
+            LOG.debug(
                     "Terrain Diffusion ({}) uncached region requested: ({}, {})-({}, {}) size {}x{}",
                     InferenceBackend.describe(), j1, i1, j2, i2, regionWidth, regionHeight);
             INFERENCE_EXECUTOR.submit(toRun);
