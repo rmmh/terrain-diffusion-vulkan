@@ -1,8 +1,8 @@
 package com.github.xandergos.terraindiffusionmc.mc.mixin.client;
 
+import com.github.xandergos.terraindiffusionmc.mc.bootstrap.PackFiles;
 import com.github.xandergos.terraindiffusionmc.mc.minecraft.ModPack;
 import com.github.xandergos.terraindiffusionmc.world.WorldSettings;
-import java.util.Arrays;
 import net.minecraft.client.gui.screens.worldselection.CreateWorldScreen;
 import net.minecraft.server.packs.repository.RepositorySource;
 import org.spongepowered.asm.mixin.Mixin;
@@ -28,8 +28,6 @@ public abstract class CreateWorldScreenMixin {
   @ModifyArg(method = "openFresh", at = @At(value = "INVOKE",
       target = "Lnet/minecraft/server/packs/repository/PackRepository;<init>([Lnet/minecraft/server/packs/repository/RepositorySource;)V"))
   private static RepositorySource[] terrainDiffusion$pack(RepositorySource[] sources) {
-    RepositorySource[] out = Arrays.copyOf(sources, sources.length + 1);
-    out[sources.length] = ModPack.SOURCE;
-    return out;
+    return PackFiles.withSource(sources, ModPack.SOURCE);
   }
 }

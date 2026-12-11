@@ -1,5 +1,6 @@
 package com.github.xandergos.terraindiffusionmc.mc.mixin;
 
+import com.github.xandergos.terraindiffusionmc.Lifecycle;
 import com.github.xandergos.terraindiffusionmc.mc.minecraft.TerrainDiffusion;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
@@ -14,7 +15,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 public abstract class ServerMixin {
   @Inject(method = "createLevels", at = @At("HEAD"))
   private void terrainDiffusion$starting(CallbackInfo ci) {
-    TerrainDiffusion.serverStarting();
+    Lifecycle.serverStarting();
   }
 
   @Inject(method = "createLevels", at = @At("TAIL"))
@@ -30,6 +31,6 @@ public abstract class ServerMixin {
 
   @Inject(method = "stopServer", at = @At("HEAD"))
   private void terrainDiffusion$stopping(CallbackInfo ci) {
-    TerrainDiffusion.serverStopping();
+    Lifecycle.serverStopping();
   }
 }

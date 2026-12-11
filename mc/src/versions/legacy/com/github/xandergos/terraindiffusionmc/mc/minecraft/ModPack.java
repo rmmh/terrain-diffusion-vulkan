@@ -1,18 +1,9 @@
 package com.github.xandergos.terraindiffusionmc.mc.minecraft;
 
 import com.github.xandergos.terraindiffusionmc.mc.bootstrap.PackFiles;
-import java.io.BufferedReader;
-import java.io.FileNotFoundException;
-import java.io.IOException;
 import java.io.InputStream;
-import java.io.InputStreamReader;
-import java.io.UncheckedIOException;
-import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Optional;
 import java.util.Set;
-import java.util.TreeSet;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.packs.AbstractPackResources;
@@ -34,12 +25,9 @@ import net.minecraft.server.packs.resources.IoSupplier;
  * supported release.
  */
 public final class ModPack extends AbstractPackResources implements PackResources {
-  private static final List<String> FILES = readIndex();
-  private static final Set<String> NAMESPACES = namespaces();
-
   public static final RepositorySource SOURCE = consumer -> {
     PackLocationInfo location = new PackLocationInfo(
-        "terrain-diffusion-mc:worldgen", Component.literal("Terrain Diffusion"), PackSource.BUILT_IN, Optional.empty());
+        PackFiles.NAME, Component.literal(PackFiles.TITLE), PackSource.BUILT_IN, Optional.empty());
     Pack.ResourcesSupplier supplier = new Pack.ResourcesSupplier() {
       @Override
       public PackResources openPrimary(PackLocationInfo info) {
@@ -53,28 +41,15 @@ public final class ModPack extends AbstractPackResources implements PackResource
     };
     Pack pack = Pack.readMetaAndCreate(location, supplier, PackType.SERVER_DATA,
         new PackSelectionConfig(true, Pack.Position.TOP, true));
-    if (pack == null) throw new IllegalStateException("cannot load the built-in Terrain Diffusion data pack");
-    consumer.accept(pack);
+    consumer.accept(PackFiles.loaded(pack));
   };
 
   private ModPack(PackLocationInfo location) {
     super(location);
   }
 
-  private static List<String> readIndex() {
-    return PackFiles.files();
-  }
-
-  /** Namespaces below data/ (from "data/<namespace>/..."). */
-  private static Set<String> namespaces() {
-    Set<String> out = new TreeSet<>();
-    for (String f : FILES) out.add(f.split("/", 3)[1]);
-    return out;
-  }
-
   private static IoSupplier<InputStream> resource(String path) {
-    if (!PackFiles.has(path)) return null;
-    return () -> PackFiles.open(path);
+    return PackFiles.has(path) ? () -> PackFiles.open(path) : null;
   }
 
   @Override
@@ -84,25 +59,20 @@ public final class ModPack extends AbstractPackResources implements PackResource
 
   @Override
   public IoSupplier<InputStream> getResource(PackType type, Identifier id) {
-    return type == PackType.SERVER_DATA ? resource("data/" + id.getNamespace() + "/" + id.getPath()) : null;
+    return type == PackType.SERVER_DATA ? resource(PackFiles.data(id.getNamespace(), id.getPath())) : null;
   }
 
   @Override
   public void listResources(PackType type, String namespace, String prefix, ResourceOutput out) {
     if (type != PackType.SERVER_DATA) return;
-    // prefix names a directory ("worldgen/noise" must not match "worldgen/noise_settings/...").
-    String start = "data/" + namespace + "/" + prefix + (prefix.isEmpty() || prefix.endsWith("/") ? "" : "/");
-    for (String f : FILES) {
-      if (f.startsWith(start)) {
-        String path = f.substring(("data/" + namespace + "/").length());
-        out.accept(Identifier.fromNamespaceAndPath(namespace, path), resource(f));
-      }
+    for (String path : PackFiles.list(namespace, prefix)) {
+      out.accept(Identifier.fromNamespaceAndPath(namespace, path), resource(PackFiles.data(namespace, path)));
     }
   }
 
   @Override
   public Set<String> getNamespaces(PackType type) {
-    return type == PackType.SERVER_DATA ? NAMESPACES : Set.of();
+    return type == PackType.SERVER_DATA ? PackFiles.dataNamespaces() : Set.of();
   }
 
   @Override

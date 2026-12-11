@@ -1,15 +1,13 @@
 package com.github.xandergos.terraindiffusionmc.mc.client;
 
+import com.github.xandergos.terraindiffusionmc.Lifecycle;
+import com.github.xandergos.terraindiffusionmc.mc.bootstrap.SettingsScreenModel;
 import com.github.xandergos.terraindiffusionmc.world.WorldSettings;
-import com.github.xandergos.terraindiffusionmc.world.WorldSettings.Field;
-import java.util.ArrayList;
-import java.util.List;
 import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.gui.components.AbstractSliderButton;
 import net.minecraft.client.gui.components.Button;
-import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.worldselection.CreateWorldScreen;
+import net.minecraft.client.gui.screens.worldselection.PresetEditor;
 import net.minecraft.core.Holder;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.network.chat.CommonComponents;
@@ -19,61 +17,53 @@ import net.minecraft.resources.ResourceKey;
 import net.minecraft.world.level.dimension.DimensionType;
 import net.minecraft.world.level.dimension.LevelStem;
 import net.minecraft.world.level.levelgen.WorldDimensions;
+import net.minecraft.world.level.levelgen.presets.WorldPreset;
 
 /**
  * The Terrain Diffusion preset's "Customize" screen, 1.19.4-1.20.1: the same sliders, groups, buttons and behaviour as
  * the newer releases' options-list screen, laid out in two columns (Terrain, Climate) because these releases' options
- * list only holds option instances.
+ * list only holds option instances. Contents and layout come from the shared {@link SettingsScreenModel}.
  */
 public final class WorldSettingsScreen extends Screen {
-  public static final String MOD_ID = "terrain-diffusion-mc";
-  private static final String KEY = MOD_ID + ".settings.";
-  private static final Field[][] GROUPS = {
-      {Field.SCALE, Field.CONTINENT_SIZE, Field.OCEAN_COVERAGE, Field.ELEVATION_GUIDANCE},
-      {Field.CLIMATE_ZONE_SIZE, Field.TEMPERATURE_OFFSET, Field.PRECIPITATION_SCALE, Field.CLIMATE_GUIDANCE}};
-  private static final String[] GROUP_KEYS = {"terrain", "climate"};
-  private static final int TOP = 40;
-  private static final int ROW = 24;
+  /** Opens this screen for the Create World screen's "Customize" button (WorldCreationUiStateMixin). */
+  public static final PresetEditor EDITOR = (parent, context) -> new WorldSettingsScreen(parent);
 
   private final Screen lastScreen;
-  private final List<FieldSlider> sliders = new ArrayList<>();
-  private WorldSettings settings = WorldSettings.pendingOrDefaults();
-  private int columnWidth;
+  private final SettingsScreenModel model = new SettingsScreenModel();
 
   public WorldSettingsScreen(Screen parent) {
-    super(Component.translatable(KEY + "title"));
+    super(Component.translatable(SettingsScreenModel.TITLE));
     this.lastScreen = parent;
+  }
+
+  /** Whether {@code preset} is the Terrain Diffusion world preset. */
+  public static boolean isOurs(Holder<WorldPreset> preset) {
+    return preset != null && preset.is(Identifier.fromNamespaceAndPath(Lifecycle.MOD_ID, "terrain_diffusion"));
   }
 
   @Override
   protected void init() {
-    sliders.clear();
-    columnWidth = Math.min(200, (width - 30) / 2);
-    int left = width / 2 - columnWidth - 5;
-    for (int g = 0; g < GROUPS.length; g++) {
-      int x = left + g * (columnWidth + 10);
-      for (int i = 0; i < GROUPS[g].length; i++) {
-        FieldSlider slider = new FieldSlider(GROUPS[g][i], x, TOP + 14 + i * ROW, columnWidth);
-        sliders.add(slider);
-        addRenderableWidget(slider);
-      }
+    int column = SettingsScreenModel.columnWidth(width);
+    for (int i = 0; i < SettingsScreenModel.SLIDERS; i++) {
+      addRenderableWidget(new SettingsSlider(model, i, SettingsScreenModel.sliderX(width, i),
+          SettingsScreenModel.sliderY(i), column));
     }
-    int y = Math.max(TOP + 14 + 4 * ROW + 8, height - 28);
-    addRenderableWidget(Button.builder(Component.translatable(KEY + "reset"), b -> reset())
-        .bounds(width / 2 - 154, y, 100, 20).build());
-    addRenderableWidget(Button.builder(CommonComponents.GUI_DONE, b -> done()).bounds(width / 2 - 50, y, 100, 20).build());
+    int y = SettingsScreenModel.buttonY(height);
+    addRenderableWidget(Button.builder(Component.translatable(SettingsScreenModel.RESET), b -> model.reset())
+        .bounds(SettingsScreenModel.buttonX(width, 0), y, 100, 20).build());
+    addRenderableWidget(Button.builder(CommonComponents.GUI_DONE, b -> done())
+        .bounds(SettingsScreenModel.buttonX(width, 1), y, 100, 20).build());
     addRenderableWidget(Button.builder(CommonComponents.GUI_CANCEL, b -> onClose())
-        .bounds(width / 2 + 54, y, 100, 20).build());
+        .bounds(SettingsScreenModel.buttonX(width, 2), y, 100, 20).build());
   }
 
   @Override
   public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
     renderBackground(graphics);
-    graphics.drawCenteredString(font, title, width / 2, 15, 0xFFFFFF);
-    int left = width / 2 - columnWidth - 5;
-    for (int g = 0; g < GROUPS.length; g++) {
-      graphics.drawCenteredString(font, Component.translatable(KEY + "group." + GROUP_KEYS[g]),
-          left + g * (columnWidth + 10) + columnWidth / 2, TOP, 0xFFFFFF);
+    graphics.drawCenteredString(font, title, width / 2, SettingsScreenModel.TITLE_Y, SettingsScreenModel.WHITE);
+    for (int g = 0; g < SettingsScreenModel.GROUP_COUNT; g++) {
+      graphics.drawCenteredString(font, Component.translatable(SettingsScreenModel.groupKey(g)),
+          SettingsScreenModel.labelX(width, g), SettingsScreenModel.LABEL_Y, SettingsScreenModel.WHITE);
     }
     super.render(graphics, mouseX, mouseY, partialTick);
   }
@@ -83,71 +73,26 @@ public final class WorldSettingsScreen extends Screen {
     minecraft.setScreen(lastScreen);
   }
 
-  /** The settings the sliders show now. */
-  public WorldSettings settings() {
-    return settings;
-  }
-
-  /** Moves every slider to {@code values} (used by Reset and the UI test hook). */
+  /** Moves every slider to {@code values} (the UI test hook). */
   public void show(WorldSettings values) {
-    settings = values;
-    for (FieldSlider slider : sliders) slider.show(slider.field.get(values));
-  }
-
-  public void reset() {
-    show(WorldSettings.DEFAULT);
+    model.show(values);
   }
 
   public void done() {
-    WorldSettings.setPending(settings);
-    if (lastScreen instanceof CreateWorldScreen create) applyWorldHeight(create, settings.scale());
+    String heightType = model.commit();
+    if (lastScreen instanceof CreateWorldScreen create) applyWorldHeight(create, heightType);
     onClose();
   }
 
-  /** Switches the overworld to the pre-registered dimension type (world height) for the chosen scale. */
-  private static void applyWorldHeight(CreateWorldScreen screen, int scale) {
+  /** Switches the overworld to the pre-registered dimension type {@code path} (world height for the scale). */
+  private static void applyWorldHeight(CreateWorldScreen screen, String path) {
     ResourceKey<DimensionType> key = ResourceKey.create(Registries.DIMENSION_TYPE,
-        Identifier.fromNamespaceAndPath(MOD_ID, "terrain_diffusion_scale_" + scale));
+        Identifier.fromNamespaceAndPath(Lifecycle.MOD_ID, path));
     screen.getUiState().updateDimensions((registries, dimensions) -> {
       LevelStem overworld = dimensions.get(LevelStem.OVERWORLD).orElse(null);
       Holder<DimensionType> type = registries.lookupOrThrow(Registries.DIMENSION_TYPE).get(key).orElse(null);
       if (overworld == null || type == null) return dimensions;
       return new WorldDimensions(WorldDimensions.withOverworld(dimensions.dimensions(), type, overworld.generator()));
     });
-  }
-
-  private final class FieldSlider extends AbstractSliderButton {
-    final Field field;
-
-    FieldSlider(Field field, int x, int y, int width) {
-      super(x, y, width, 20, Component.empty(), position(field, field.get(settings)));
-      this.field = field;
-      setTooltip(Tooltip.create(Component.translatable(KEY + field.key() + ".tooltip")));
-      updateMessage();
-    }
-
-    void show(float v) {
-      value = position(field, v);
-      updateMessage();
-    }
-
-    private float current() {
-      return field.clamp(field.min + (float) value * (field.max - field.min));
-    }
-
-    @Override
-    protected void updateMessage() {
-      setMessage(Component.translatable("options.generic_value", Component.translatable(KEY + field.key()),
-          Component.literal(field.format(current()))));
-    }
-
-    @Override
-    protected void applyValue() {
-      settings = settings.with(field, current());
-    }
-  }
-
-  private static double position(Field field, float v) {
-    return Math.max(0, Math.min(1, (v - field.min) / (double) (field.max - field.min)));
   }
 }

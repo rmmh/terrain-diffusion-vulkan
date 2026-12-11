@@ -1,7 +1,6 @@
 package com.github.xandergos.terraindiffusionmc.mc.minecraft;
 
 import com.github.xandergos.terraindiffusionmc.Lifecycle;
-import com.github.xandergos.terraindiffusionmc.Logs;
 import com.github.xandergos.terraindiffusionmc.pipeline.SpawnSelector;
 import com.mojang.brigadier.CommandDispatcher;
 import net.minecraft.commands.CommandSourceStack;
@@ -15,13 +14,9 @@ import net.minecraft.resources.Identifier;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.storage.ServerLevelData;
-import org.slf4j.Logger;
 
-/** (1.17.1: our biome source marks Terrain Diffusion worlds, see TerrainDiffusionGenerator; 1.17.1-1.18.2: TextComponent; 1.18.2-1.19.4: sendSuccess(Component, boolean); setSpawn(BlockPos, angle), ClickEvent(Action, String).) Forwards Minecraft's events (delivered by the mixins of this adapter) to the loader-independent core. */
+/** (1.17.1: our biome source marks Terrain Diffusion worlds, see TerrainDiffusionGenerator; 1.17.1-1.18.2: TextComponent; 1.18.2-1.19.4: sendSuccess(Component, boolean); setSpawn(BlockPos, angle), ClickEvent(Action, String).) Forwards Minecraft's events (delivered by the mixins of this adapter) to the loader-independent core ({@link Lifecycle}); bootstrap registers the biome source too, so BootstrapMixin calls it here. */
 public final class TerrainDiffusion {
-  private static final Logger LOG = Logs.get(TerrainDiffusion.class);
-  private static ServerLevel initialized;
-
   private TerrainDiffusion() {}
 
   public static Identifier id(String path) {
@@ -41,11 +36,6 @@ public final class TerrainDiffusion {
     Lifecycle.start();
   }
 
-  public static void serverStarting() {
-    initialized = null;
-    Lifecycle.serverStarting();
-  }
-
   /** Whether this level generates with Terrain Diffusion (other world types are left alone). */
   public static boolean isTerrainDiffusion(ServerLevel level) {
     return TerrainDiffusionGenerator.isOurs(level.getChunkSource().getGenerator());
@@ -53,9 +43,8 @@ public final class TerrainDiffusion {
 
   /** Called once the overworld exists (and again harmlessly); loads its saved scale and seed. */
   public static void overworldLoaded(ServerLevel level) {
-    if (initialized == level || level.dimension() != Level.OVERWORLD || !isTerrainDiffusion(level)) return;
-    initialized = level;
-    Lifecycle.overworldLoaded(level.getSeed(), WorldScaleData.settingsFor(level));
+    if (Lifecycle.isLoaded(level) || level.dimension() != Level.OVERWORLD || !isTerrainDiffusion(level)) return;
+    Lifecycle.overworldLoaded(level, level.getSeed(), WorldScaleData.settingsFor(level));
   }
 
   /** Picks a land spawn for new Terrain Diffusion worlds; returns false to leave spawn to vanilla. */
@@ -67,20 +56,15 @@ public final class TerrainDiffusion {
     return true;
   }
 
-  public static void serverStopping() {
-    Lifecycle.serverStopping();
-  }
-
   public static void registerCommands(CommandDispatcher<CommandSourceStack> dispatcher) {
     dispatcher.register(Commands.literal("td-explore").executes(ctx -> {
       try {
         String url = Lifecycle.startExplorer();
         Component link = new TextComponent(url)
             .withStyle(s -> s.withClickEvent(new ClickEvent(ClickEvent.Action.OPEN_URL, url)).withUnderlined(true));
-        ctx.getSource().sendSuccess(new TextComponent("Terrain Explorer: ").append(link), false);
+        ctx.getSource().sendSuccess(new TextComponent(Lifecycle.EXPLORER_REPLY).append(link), false);
       } catch (Exception e) {
-        LOG.error("Failed to start terrain explorer", e);
-        ctx.getSource().sendFailure(new TextComponent("Failed to start terrain explorer: " + e.getMessage()));
+        ctx.getSource().sendFailure(new TextComponent(Lifecycle.explorerFailed(e)));
       }
       return 1;
     }));

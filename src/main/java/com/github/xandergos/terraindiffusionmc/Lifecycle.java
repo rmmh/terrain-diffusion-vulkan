@@ -17,6 +17,8 @@ public final class Lifecycle {
     public static final String MOD_ID = "terrain-diffusion-mc";
     private static final Logger LOG = Logs.get(Lifecycle.class);
     private static boolean started;
+    /** The overworld (a Minecraft level) whose seed and settings are loaded, or null. */
+    private static Object overworld;
 
     /**
      * Classifier biome ids (see BiomeClassifier) to biome registry names. Ids missing from a version's registry fall
@@ -67,6 +69,7 @@ public final class Lifecycle {
 
     /** A server is starting: forget terrain from any previous world. */
     public static void serverStarting() {
+        overworld = null;
         if (worldReady.getCount() == 0) worldReady = new java.util.concurrent.CountDownLatch(1);
         LocalTerrainProvider.clearCache();
     }
@@ -77,6 +80,17 @@ public final class Lifecycle {
         LocalTerrainProvider.init(seed, settings);
         LOG.info("Terrain Diffusion world settings: {}", settings.describe());
         worldReady.countDown();
+    }
+
+    /** Whether {@link #overworldLoaded(Object, long, WorldSettings)} already ran for this overworld (level object). */
+    public static boolean isLoaded(Object level) {
+        return overworld == level;
+    }
+
+    /** The overworld {@code level} (a Minecraft level) is loaded; later calls for the same level are skipped. */
+    public static void overworldLoaded(Object level, long seed, WorldSettings settings) {
+        overworld = level;
+        overworldLoaded(seed, settings);
     }
 
     /** Older adapters: only a scale was saved. */
@@ -106,5 +120,14 @@ public final class Lifecycle {
     public static String startExplorer() throws java.io.IOException {
         int port = ExplorerServer.startIfNotRunning();
         return "http://localhost:" + port;
+    }
+
+    /** Text before the explorer link in the td-explore command's reply. */
+    public static final String EXPLORER_REPLY = "Terrain Explorer: ";
+
+    /** Logs a failed td-explore command and returns the message for the player. */
+    public static String explorerFailed(Exception e) {
+        LOG.error("Failed to start terrain explorer", e);
+        return "Failed to start terrain explorer: " + e.getMessage();
     }
 }

@@ -47,7 +47,7 @@ public abstract class WorldPresetMixin {
       // description key suffix, giving "generator.terrain-diffusion-mc.terrain_diffusion" (the 1.19+ preset's key).
       var constructor = NORMAL.getClass().getDeclaredConstructor(String.class);
       constructor.setAccessible(true);
-      preset = (WorldPreset) constructor.newInstance(WorldSettingsScreen.MOD_ID + ".terrain_diffusion");
+      preset = (WorldPreset) constructor.newInstance(com.github.xandergos.terraindiffusionmc.Lifecycle.MOD_ID + ".terrain_diffusion");
     } catch (ReflectiveOperationException e) {
       throw new IllegalStateException("Cannot add the Terrain Diffusion world type", e);
     }

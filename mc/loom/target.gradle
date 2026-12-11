@@ -144,7 +144,9 @@ def generateAdapter = tasks.register('generateAdapter') {
             }
         }
         // Loader glue without Minecraft types: the adapter selector, and the @Mod class Forge/NeoForge want.
-        def glue = ["${adapterPackage}/bootstrap/VersionedMixins.java", "${adapterPackage}/bootstrap/PackFiles.java"]
+        // Plus the shared, Minecraft-free halves of the adapter classes (pack files, translations, settings screen model).
+        def glue = ["${adapterPackage}/bootstrap/VersionedMixins.java", "${adapterPackage}/bootstrap/PackFiles.java",
+                    "${adapterPackage}/bootstrap/Translations.java", "${adapterPackage}/bootstrap/SettingsScreenModel.java"]
         if (loader == 'forge') glue << "${adapterPackage}/loader/ForgeEntry.java"
         if (loader == 'neoforge') glue << "${adapterPackage}/loader/NeoForgeEntry.java"
         glue.each { String relative ->
@@ -268,6 +270,10 @@ tasks.withType(JavaCompile).configureEach {
     options.encoding = 'UTF-8'
     options.release.set(javaVersion)
     options.compilerArgs << '-nowarn'
+    // File names and line numbers only, as mc/build.py compiles 26.x: no local-variable tables or parameter names
+    // (javac -g:source,lines; Loom adds -parameters), so their names stay out of every class's constant pool.
+    options.debugOptions.debugLevel = 'source,lines'
+    doFirst { options.compilerArgs.removeAll { it == '-parameters' } }
 }
 java {
     sourceCompatibility = JavaVersion.toVersion(javaVersion)

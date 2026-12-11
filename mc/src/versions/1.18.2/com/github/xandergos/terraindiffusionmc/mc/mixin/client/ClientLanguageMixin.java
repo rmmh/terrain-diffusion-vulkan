@@ -1,11 +1,6 @@
 package com.github.xandergos.terraindiffusionmc.mc.mixin.client;
 
-import com.google.gson.JsonElement;
-import com.google.gson.JsonParser;
-import java.io.IOException;
-import java.io.InputStream;
-import java.io.InputStreamReader;
-import java.nio.charset.StandardCharsets;
+import com.github.xandergos.terraindiffusionmc.mc.bootstrap.Translations;
 import java.util.List;
 import java.util.Map;
 import net.minecraft.client.resources.language.ClientLanguage;
@@ -24,16 +19,6 @@ public abstract class ClientLanguageMixin {
   /** 1.18.2: appendFrom has no language argument; the mod ships English only, so add it on the first call. */
   @Inject(method = "appendFrom", at = @At("HEAD"))
   private static void terrainDiffusion$strings(List<Resource> resources, Map<String, String> out, CallbackInfo ci) {
-    String language = "en_us";
-    String path = "assets/terrain-diffusion-mc/lang/" + language + ".json";
-    try (InputStream in = ClientLanguageMixin.class.getClassLoader().getResourceAsStream(path)) {
-      if (in == null) return;
-      for (Map.Entry<String, JsonElement> e : JsonParser.parseReader(
-          new InputStreamReader(in, StandardCharsets.UTF_8)).getAsJsonObject().entrySet()) {
-        out.putIfAbsent(e.getKey(), e.getValue().getAsString());
-      }
-    } catch (IOException | RuntimeException ignored) {
-      // Untranslated keys are shown instead.
-    }
+    Translations.addTo("en_us", out);
   }
 }

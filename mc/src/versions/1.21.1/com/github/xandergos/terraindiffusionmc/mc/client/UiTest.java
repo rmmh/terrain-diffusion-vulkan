@@ -41,7 +41,7 @@ public final class UiTest {
         WorldCreationUiState state = create.getUiState();
         WorldCreationUiState.WorldTypeEntry ours = state.getNormalPresetList().stream()
             .filter(e -> e.preset() != null && e.preset().unwrapKey().map(k -> k.location().getNamespace()
-                .equals(WorldSettingsScreen.MOD_ID)).orElse(false))
+                .equals(com.github.xandergos.terraindiffusionmc.Lifecycle.MOD_ID)).orElse(false))
             .findFirst().orElse(null);
         if (ours == null) {
           if (ticks < 200) return;

@@ -12,7 +12,6 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Set;
-import java.util.TreeSet;
 import java.util.function.Predicate;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.packs.AbstractPackResources;
@@ -29,43 +28,20 @@ import net.minecraft.server.packs.repository.RepositorySource;
  * under {@code terrain-diffusion-mc/packs/<adapter>/} with an index.
  */
 public final class ModPack implements PackResources {
-  private static final String NAME = "terrain-diffusion-mc:worldgen";
-  private static final List<String> FILES = readIndex();
-  private static final Set<String> NAMESPACES = namespaces();
-
   public static final RepositorySource SOURCE = (consumer, constructor) -> {
-    Pack pack = Pack.create(NAME, true, ModPack::new, constructor, Pack.Position.TOP, PackSource.BUILT_IN);
-    if (pack == null) throw new IllegalStateException("cannot load the built-in Terrain Diffusion data pack");
-    consumer.accept(pack);
+    Pack pack = Pack.create(PackFiles.NAME, true, ModPack::new, constructor, Pack.Position.TOP, PackSource.BUILT_IN);
+    consumer.accept(PackFiles.loaded(pack));
   };
-
-  private static List<String> readIndex() {
-    return PackFiles.files();
-  }
-
-  private static Set<String> namespaces() {
-    Set<String> out = new TreeSet<>();
-    for (String f : FILES) out.add(f.split("/", 3)[1]);
-    return out;
-  }
-
-  private static InputStream open(String path) throws IOException {
-    return PackFiles.open(path);
-  }
-
-  private static String path(PackType type, ResourceLocation id) {
-    return "data/" + id.getNamespace() + "/" + id.getPath();
-  }
 
   @Override
   public InputStream getRootResource(String path) throws IOException {
-    return open(path);
+    return PackFiles.open(path);
   }
 
   @Override
   public InputStream getResource(PackType type, ResourceLocation id) throws IOException {
     if (type != PackType.SERVER_DATA) throw new FileNotFoundException(id.toString());
-    return open(path(type, id));
+    return PackFiles.open(PackFiles.data(id.getNamespace(), id.getPath()));
   }
 
   @Override
@@ -73,35 +49,32 @@ public final class ModPack implements PackResources {
       Predicate<String> filter) {
     List<ResourceLocation> out = new ArrayList<>();
     if (type != PackType.SERVER_DATA) return out;
-    String start = "data/" + namespace + "/" + prefix + (prefix.isEmpty() || prefix.endsWith("/") ? "" : "/");
-    for (String f : FILES) {
-      if (f.startsWith(start) && filter.test(f.substring(f.lastIndexOf('/') + 1))) {
-        out.add(new ResourceLocation(namespace, f.substring(("data/" + namespace + "/").length())));
-      }
+    for (String path : PackFiles.list(namespace, prefix)) {
+      if (filter.test(path.substring(path.lastIndexOf('/') + 1))) out.add(new ResourceLocation(namespace, path));
     }
     return out;
   }
 
   @Override
   public boolean hasResource(PackType type, ResourceLocation id) {
-    return type == PackType.SERVER_DATA && FILES.contains(path(type, id));
+    return type == PackType.SERVER_DATA && PackFiles.hasData(id.getNamespace(), id.getPath());
   }
 
   @Override
   public Set<String> getNamespaces(PackType type) {
-    return type == PackType.SERVER_DATA ? NAMESPACES : Set.of();
+    return type == PackType.SERVER_DATA ? PackFiles.dataNamespaces() : Set.of();
   }
 
   @Override
   public <T> T getMetadataSection(MetadataSectionSerializer<T> serializer) throws IOException {
-    try (InputStream in = open(PACK_META)) {
+    try (InputStream in = PackFiles.open(PACK_META)) {
       return AbstractPackResources.getMetadataFromStream(serializer, in);
     }
   }
 
   @Override
   public String getName() {
-    return NAME;
+    return PackFiles.NAME;
   }
 
   @Override
