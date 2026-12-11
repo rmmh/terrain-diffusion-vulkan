@@ -17,7 +17,7 @@ static inline float mp_silu(float v) { return v / (1.0f + exp(-v)) * SILU_SCALE;
 // ---------------------------------------------------------------------------------------------------------------
 // Convolution = im2col (fp16) -> GEMM C[Mpad][Ppad] = W[Mpad][Kpad] * B[Kpad][Ppad] -> epilogue.
 // The GEMM runs over a chunk of pixels [p0, p0 + Pc) of the whole batch (Ppad = Pc rounded up to 64).
-// W rows are zero-padded to Mpad (multiple of 64) and K to Kpad (multiple of 32); im2col zero-fills its padding.
+// K is tap-major (row t * cin + ci). W rows are zero-padded to Mpad (multiple of 128) and K to Kpad (multiple of 64).
 // ---------------------------------------------------------------------------------------------------------------
 
 struct ConvP {
@@ -26,17 +26,22 @@ struct ConvP {
     int K, Kpad, p0, Pc, Ppad, Mpad;
 };
 
-// One thread per (input channel, pixel) writes that channel's k*k rows; grid y covers ceil(Kpad / taps) channels
-// so the K padding rows get zeros too.
+// K is tap-major: row t * cin + ci (weights are laid out to match). One thread per (input channel, pixel) writes
+// that channel's k*k rows; grid y covers ceil(Kpad / taps) "channels" so that the K padding rows get zeros.
 kernel void im2col(device const float* inA [[buffer(0)]], device const float* inB [[buffer(1)]],
                    device half* Bm [[buffer(3)]], constant ConvP& p [[buffer(7)]], uint2 gid [[thread_position_in_grid]]) {
     int pp = int(gid.x), ci = int(gid.y);
     int taps = p.k * p.k, cin = p.cA + p.cB;
-    if (pp >= p.Ppad || ci * taps >= p.Kpad) return;
-    device half* dst = Bm + ci * taps * p.Ppad + pp;
-    int rows = min(taps, p.Kpad - ci * taps);
-    if (pp >= p.Pc || ci >= cin) {
-        for (int t = 0; t < rows; t++) dst[t * p.Ppad] = half(0.0f);
+    if (pp >= p.Ppad) return;
+    if (ci >= cin) {
+        for (int t = 0; t < taps; t++) {
+            int row = p.K + (ci - cin) * taps + t;
+            if (row < p.Kpad) Bm[row * p.Ppad + pp] = half(0.0f);
+        }
+        return;
+    }
+    if (pp >= p.Pc) {
+        for (int t = 0; t < taps; t++) Bm[(t * cin + ci) * p.Ppad + pp] = half(0.0f);
         return;
     }
     int HW = p.H * p.W;
@@ -57,7 +62,7 @@ kernel void im2col(device const float* inA [[buffer(0)]], device const float* in
                 v = src[iy * p.W + ix] * s;
                 if (silu) v = mp_silu(v);
             }
-            dst[t * p.Ppad] = half(v);
+            Bm[(t * cin + ci) * p.Ppad + pp] = half(v);
         }
     }
 }
@@ -78,6 +83,7 @@ kernel void gemm(device half* Wm [[buffer(2)]], device half* Bm [[buffer(0)]], d
     auto mC = tC.slice(int(tg.x) * 64, int(tg.y) * 64);
     op.run(mA, mB, mC);
 }
+
 #else
 // simdgroup_matrix fallback: 64x64 tile, 4 simdgroups of 32x32, operands straight from device memory.
 kernel void gemm(device const half* Wm [[buffer(2)]], device const half* Bm [[buffer(0)]], device float* Cm [[buffer(3)]],
@@ -163,26 +169,46 @@ struct ModulationP { int n, E, rows; };
 
 // c = W_seg emb_b + 1;  out = c / sqrt(mean(c^2) + 1e-8). One threadgroup (256) per (segment, sample).
 // Weights are [E][rows]; output index start*n + b*len + r (see Modulation.java).
-kernel void modulation(device const float* embv [[buffer(0)]], device const int* segs [[buffer(1)]],
-                       device const float* wt [[buffer(2)]], device float* outp [[buffer(3)]],
-                       constant ModulationP& p [[buffer(7)]], uint2 tg [[threadgroup_position_in_grid]],
-                       uint tid [[thread_index_in_threadgroup]]) {
-    threadgroup float e[2048];
-    threadgroup float c[1024];
+// Modulation matvec: tmp[b][row] = 1 + dot(w[row], emb[b]), fp16 weights [rows][E] (E % 4 == 0), one simdgroup per
+// row and all batch entries per weight read. Grid: ceil(rows / 8) threadgroups of 256.
+kernel void modulation(device const float* embv [[buffer(0)]], device const half4* wt [[buffer(2)]],
+                       device float* tmp [[buffer(3)]], constant ModulationP& p [[buffer(7)]],
+                       uint tg [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]],
+                       uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
+    constexpr int MAXN = 8;
+    threadgroup float4 e[2048];
+    int e4 = p.E / 4;
+    device const float4* ev = (device const float4*) embv;
+    for (int k = int(tid); k < p.n * e4; k += 256) e[k] = ev[k];
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    int row = int(tg) * 8 + int(sg);
+    if (row >= p.rows) return;
+    float acc[MAXN];
+    for (int b = 0; b < MAXN; b++) acc[b] = 0.0f;
+    device const half4* w = wt + row * e4;
+    for (int k = int(lane); k < e4; k += 32) {
+        float4 wv = float4(w[k]);
+        for (int b = 0; b < MAXN; b++)
+            if (b < p.n) acc[b] += dot(wv, e[b * e4 + k]);
+    }
+    for (int b = 0; b < MAXN; b++) {
+        if (b >= p.n) break;
+        float v = simd_sum(acc[b]);
+        if (lane == 0) tmp[b * p.rows + row] = 1.0f + v;
+    }
+}
+
+// Normalizes each (segment, batch) slice of the matvec to unit RMS. Output layout: segment-major, then batch.
+// Grid: (segments, n) threadgroups of 256.
+kernel void modulation_norm(device const float* tmp [[buffer(0)]], device const int* segs [[buffer(1)]],
+                            device float* outp [[buffer(3)]], constant ModulationP& p [[buffer(7)]],
+                            uint2 tg [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]]) {
     threadgroup float red[256];
     int seg = int(tg.x), b = int(tg.y);
     int start = segs[2 * seg], len = segs[2 * seg + 1];
-    for (int k = int(tid); k < p.E; k += 256) e[k] = embv[b * p.E + k];
-    threadgroup_barrier(mem_flags::mem_threadgroup);
+    device const float* c = tmp + b * p.rows + start;
     float ss = 0.0f;
-    for (int r = int(tid); r < len; r += 256) {
-        float s = 0.0f;
-        int col = start + r;
-        for (int k = 0; k < p.E; k++) s += wt[k * p.rows + col] * e[k];
-        s += 1.0f;
-        c[r] = s;
-        ss += s * s;
-    }
+    for (int r = int(tid); r < len; r += 256) ss += c[r] * c[r];
     red[tid] = ss;
     threadgroup_barrier(mem_flags::mem_threadgroup);
     for (uint stride = 128; stride > 0; stride >>= 1) {

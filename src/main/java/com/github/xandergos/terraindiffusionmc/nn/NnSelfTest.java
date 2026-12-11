@@ -106,7 +106,7 @@ public final class NnSelfTest {
             }
             if (ops instanceof com.github.xandergos.terraindiffusionmc.nn.mtl.MetalOps m
                     && Boolean.getBoolean("terraindiffusion.metal.profile")) {
-                System.out.print(m.profileReport(12));
+                System.out.print(m.profileReport(Integer.getInteger("terraindiffusion.metal.profileTop", 12)));
             }
             if (ops instanceof AutoCloseable c) c.close();
         }

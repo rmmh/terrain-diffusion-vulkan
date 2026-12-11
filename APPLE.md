@@ -9,44 +9,63 @@ falling back.
 
 - **No native code is shipped.** `nn/mtl/Objc.java` calls the Objective-C runtime through JNA. `objc_msgSend` is
   called with each method's real argument types, which is correct on arm64 and x86-64.
-- **Kernels.** `src/main/resources/terrain-diffusion-mc/metal/ops.metal` is compiled at runtime by the Metal
-  framework: MSL 4.0 when the device supports `MTLGPUFamilyMetal4`, else MSL 3.0. No Xcode is needed anywhere.
+- **Kernels** are compiled at runtime by the Metal framework, so no Xcode is needed anywhere:
+  `metal/nhwc.metal` (MSL 4.0, on devices with `MTLGPUFamilyMetal4`: M5 and later) and `metal/ops.metal`
+  (MSL 4.0 or 3.0).
 - **Plans.** The record/replay plan is the same as VulkanOps. Memory is unified, so inputs are written straight
-  into a shared buffer and outputs read straight from the arena.
-- **Convolution** (activations stay fp32; the GEMM operands are fp16, accumulated in fp32):
-  - im2col to fp16 over a pixel chunk of the whole batch, one thread per (input channel, pixel);
-  - GEMM with Metal 4 `matmul2d` (the GPU's matrix units, i.e. the M5's per-core neural accelerators), or
-    `simdgroup_matrix` on MSL 3;
-  - the fused epilogue (mod-SiLU or the residual mp-sum with clip).
-  - Weights are fp16 `[cout→64][K→32]`, zero-padded.
-  - A conv is split into pixel chunks when its im2col + GEMM scratch would exceed
-    `terraindiffusion.metal.scratchMB` (128).
-- **Other kernels** are direct ports of the fp32 GLSL: pixelnorm, resample, modulation and attention.
+  into a shared buffer and outputs read straight from it. Each plan is committed in chunks (8 dispatches, then 48),
+  so the GPU starts while the rest is still being encoded; encoding takes 2–3 ms of JNA calls.
+- **Channels-last path (MSL 4, the default there):**
+  - Activations are fp16 NHWC with a one-pixel zero border, channels padded to 64 (16 for the network's narrow
+    input and output). Every kernel writes border and padding as zeros, so a 3×3 conv needs no bounds checks.
+  - A conv runs over the flat padded pixel index. For tap (ky, kx), the input rows of a pixel tile are a plain
+    contiguous `[pixels][channels]` matrix shifted by `(ky-1)(W+2) + (kx-1)`. So a 32- or 64-pixel × 64-channel
+    output tile is a sum of Metal 4 `matmul2d` products (the M5's per-core neural accelerators) over
+    (concat part, tap, K step of 64 or 128), read straight from device memory, with no im2col and no staging.
+  - The epilogue (mod-SiLU, or the residual mp-sum with clip) runs on the tile staged in threadgroup memory, with
+    `half4` stores. Concat scales are applied to the accumulator between the two parts. Convs that would launch
+    fewer than 80 threadgroups use split-K with an fp32 reduce.
+  - Weights are fp16 `[tap][cin][cout]`. A SiLU input (res0 convs) is materialized by a small elementwise kernel.
+  - Warm kernel throughput is 13–14 TFLOPS for the large layers. Over a whole model it is about 11 TFLOPS, against
+    15–16 for a bare `matmul2d` GEMM: low-resolution layers waste the border (36% at 8×8) and are bound by weight
+    reads (about 300 of base's ~600 MB of conv weights are in its 8×8 layers).
+- **NCHW path** (MSL 3, or `-Dterraindiffusion.metal.layout=nchw`): fp32 activations, im2col to fp16 over a pixel
+  chunk of the batch, GEMM with `matmul2d` or `simdgroup_matrix`, and a fused epilogue. A conv is split into pixel
+  chunks when its scratch would exceed `terraindiffusion.metal.scratchMB` (128).
+- **Other kernels:** pixelnorm, resample and attention exist in both layouts. Modulation uses one simdgroup per
+  output row over fp16 weights for all batch entries, then a per-segment normalization.
 - **Properties:**
-  - `-Dterraindiffusion.metal.msl4=false` forces the `simdgroup_matrix` path;
-  - `-Dterraindiffusion.metal.profile=true` uses one command buffer per dispatch and reports GPU time by kernel.
+  - `-Dterraindiffusion.metal.msl4=false` forces MSL 3 (`simdgroup_matrix`, NCHW);
+  - `-Dterraindiffusion.metal.tile=64x64x2` forces a conv tile (`32x64x2`, `64x64x2`, `64x64x4`, `32x128x4`,
+    `64x128x4`);
+  - `-Dterraindiffusion.metal.splitkMinTg=N` sets the split-K threshold (80);
+  - `-Dterraindiffusion.metal.profile=true` reports GPU time by kernel, with one command buffer per dispatch. All
+    buffers are committed together; even so, the first few full-resolution layers read 1.5–2× slow in this mode.
 
-**Results** on the M5. Times are ms, min of 8 runs, with the other columns from the back-to-back runs below.
-Accuracy is relRMS against ORT.
+**Results** on the M5. Times are ms, min of 8 runs, best of two back-to-back sessions, with a background load of
+about 3. Accuracy is relRMS against ORT. The RTX 5070 Ti column is the Linux box's Vulkan NV2 (fp16 tensor cores)
+path.
 
-| case | Metal, matmul2d | relRMS | Metal, simdgroup_matrix | MoltenVK F32 | Accelerate |
-|---|---|---|---|---|---|
-| coarse | 5.1 | 3.1e-4 | 9.5 | 19.2 | 20 |
-| base_b1 | 32.8 | 6.1e-4 | 75.0 | 151 | 193 |
-| base B=3 | 89.7 | 5.4e-4 | 192.7 | 429 | 503 |
-| base_b4 | 122.6 | 3.5e-4 | 252.7 | 567 | 633 |
-| decoder | 93.5 | 1.2e-3 | 150.8 | 263 | 346 |
+| case | Metal NHWC | relRMS | Metal NCHW im2col | Metal simdgroup_matrix | MoltenVK F32 | Accelerate | RTX 5070 Ti |
+|---|---|---|---|---|---|---|---|
+| coarse | 3.1 | 4.3e-4 | 5.1 | 9.5 | 19.2 | 20 | 2.0 |
+| base_b1 | 21.6 | 7.2e-4 | 32.8 | 75.0 | 151 | 193 | 10.3 |
+| base B=3 | 55.5 | 6.5e-4 | 89.7 | 192.7 | 429 | 503 | 23.4 |
+| base_b4 | 73.9 | 4.5e-4 | 122.6 | 252.7 | 567 | 633 | 31.2 |
+| decoder | 31.5 | 1.5e-3 | 93.5 | 150.8 | 263 | 346 | 16.9 |
 
-- **Speed:** 2.8–4.8× MoltenVK. The first run of a plan takes about 0.4 s for base, against about 2.2 s on
-  MoltenVK. Weight upload (fp16 conversion) takes 260 ms for base.
-- **Accuracy** is in the range of the Linux fp16 tensor-core paths.
-- **Where the time goes** (base B=3): GEMM 70 ms (small low-resolution layers underfill the GPU), im2col 22 ms,
-  epilogue 7 ms. On the decoder, im2col is 42 of 96 ms.
-- **Next steps:** an implicit GEMM (im2col into threadgroup tensors feeding `matmul2d`, epilogue on the cooperative
-  destination tensor) would remove most of the im2col and epilogue traffic.
-- **Smoke test:** `mc/verify.py` with a 26.4 Fabric dedicated server on the Mac passes in 11.0 s (4 chunks in
-  3.1 s), log `Terrain diffusion inference backend: Metal: Apple M5, matmul2d (MSL 4)`. The RTX 5070 Ti box
-  took 16.5 s.
+- **Speed:** the NHWC path is 1.5–3× the im2col path and 7–8× MoltenVK. It is 1.6–2.4× behind the 5070 Ti, which
+  has several times the fp16 matrix throughput and 6× the memory bandwidth. Hardware floors at 15 TFLOPS: base B=3
+  is ~39 ms and the decoder ~23 ms of conv math alone.
+- **Accuracy** is in the range of the Linux fp16 tensor-core paths; activations are fp16 here too.
+- **Smoke test:** `mc/verify.py` with a 26.4 Fabric dedicated server on the Mac passes in 8.9 s (4 chunks in
+  2.1 s), log `Metal: Apple M5, matmul2d NHWC fp16 (MSL 4)`. The RTX 5070 Ti box took 16.5 s.
+- **What was tried and dropped:**
+  - implicit GEMM that gathered im2col tiles into threadgroup memory (slower than explicit im2col: the gather was
+    the bottleneck);
+  - 64-pixel × 4-simdgroup tiles (the 2-simdgroup tiles are faster);
+  - one 128-pixel tile for weight-bound low-resolution layers (slower);
+  - higher split-K thresholds.
 - **GEMM microbenchmark** (384×12288×3456, the largest base conv; `matmul2d` used without im2col):
 
   | kernel | ms | TFLOPS |
@@ -56,6 +75,7 @@ Accuracy is relRMS against ORT.
   | `simdgroup_matrix` fp16 | 8.4 | 3.9 |
   | `matmul2d` fp32 | 11.7 | 2.8 |
   | `matmul2d` fp16 | 3.5 | 9.4 |
+  | `matmul2d` fp16, 64×256 tile, 8 simdgroups | 2.2 | 15 |
 
 ## Vulkan on MoltenVK (fallback)
 
