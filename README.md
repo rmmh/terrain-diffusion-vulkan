@@ -38,6 +38,13 @@ The backend is chosen at startup and logged as `Terrain diffusion inference back
   Accelerate on macOS; OpenBLAS, Intel MKL or BLIS elsewhere), which is about twice as fast as the built-in Java
   code. Either way it is much slower than a GPU, and it needs about 1.5 GB of extra Java heap.
 
+The networks cost far less than the rest of chunk generation on any GPU. Times below come from `nnBench` (see
+[Building](#building)) and count only neural-network inference, at the default world scale of 2:
+
+<p align="center"><img src="docs/nn-time-per-chunk.svg" alt="Inference time per chunk: RTX 4090 26 µs, RTX 5070 Ti 41 µs, M5 MacBook Pro 91 µs, M4 MacBook Air 358 µs, M1 MacBook Air 838 µs on the GPU; 0.9 to 2.9 ms on the CPU" width="760"></p>
+
+<p align="center"><img src="docs/nn-time-per-chunk-m5.svg" alt="M5 MacBook Pro inference time per chunk: Metal fp16 91 µs, Metal fp32 227 µs, Metal MSL 3 444 µs, Vulkan through MoltenVK 734 µs, CPU with Accelerate 897 µs, CPU in Java 3.0 ms" width="760"></p>
+
 ## Installation
 
 1. Install a loader for your Minecraft version (Java 17 or newer, whatever that release requires).

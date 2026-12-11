@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="268" viewBox="0 0 760 268" role="img" aria-label="M5 MacBook Pro inference time per chunk by backend">
+<title>M5 MacBook Pro inference time per chunk by backend</title>
+<style>
+  .bg { fill: #ffffff; }
+  .t1 { fill: #191919; } .t2 { fill: #666666; }
+  .grid { stroke: #e6e6e6; stroke-width: 1; } .axis { stroke: #b3b3b3; stroke-width: 1; }
+  .s1 { fill: #257de0; } .s2 { fill: #f47230; }
+  @media (prefers-color-scheme: dark) {
+    .bg { fill: #0d1117; }
+    .t1 { fill: #efefef; } .t2 { fill: #9c9c9c; }
+    .grid { stroke: #2a2f36; } .axis { stroke: #4a4f56; }
+    .s1 { fill: #338ced; } .s2 { fill: #e76624; }
+  }
+  text { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; }
+</style>
+<rect class="bg" width="760" height="268" rx="6"/>
+<text class="t1" x="20" y="30" font-size="17" font-weight="600">M5 MacBook Pro, by backend</text>
+<text class="t2" x="20" y="51" font-size="12.5">Inference time per chunk · world scale 2</text>
+<line class="axis" x1="190.0" y1="66" x2="190.0" y2="222"/>
+<text class="t2" x="190.0" y="240" font-size="12" text-anchor="middle">0 ms</text>
+<line class="grid" x1="261.4" y1="66" x2="261.4" y2="222"/>
+<text class="t2" x="261.4" y="240" font-size="12" text-anchor="middle">0.5 ms</text>
+<line class="grid" x1="332.9" y1="66" x2="332.9" y2="222"/>
+<text class="t2" x="332.9" y="240" font-size="12" text-anchor="middle">1 ms</text>
+<line class="grid" x1="404.3" y1="66" x2="404.3" y2="222"/>
+<text class="t2" x="404.3" y="240" font-size="12" text-anchor="middle">1.5 ms</text>
+<line class="grid" x1="475.7" y1="66" x2="475.7" y2="222"/>
+<text class="t2" x="475.7" y="240" font-size="12" text-anchor="middle">2 ms</text>
+<line class="grid" x1="547.1" y1="66" x2="547.1" y2="222"/>
+<text class="t2" x="547.1" y="240" font-size="12" text-anchor="middle">2.5 ms</text>
+<line class="grid" x1="618.6" y1="66" x2="618.6" y2="222"/>
+<text class="t2" x="618.6" y="240" font-size="12" text-anchor="middle">3 ms</text>
+<line class="grid" x1="690.0" y1="66" x2="690.0" y2="222"/>
+<text class="t2" x="690.0" y="240" font-size="12" text-anchor="middle">3.5 ms</text>
+<text class="t1" x="178" y="83.5" font-size="13" text-anchor="end">Metal fp16 (default)</text>
+<path class="s1" d="M190.0,70.0 h8.9 a4,4 0 0 1 4,4 v10.0 a4,4 0 0 1 -4,4 h-8.9 z"/>
+<text class="t1" x="208.9" y="83.5" font-size="11.5">91 µs</text>
+<text class="t1" x="178" y="109.5" font-size="13" text-anchor="end">Metal fp32</text>
+<path class="s1" d="M190.0,96.0 h28.4 a4,4 0 0 1 4,4 v10.0 a4,4 0 0 1 -4,4 h-28.4 z"/>
+<text class="t1" x="228.4" y="109.5" font-size="11.5">227 µs</text>
+<text class="t1" x="178" y="135.5" font-size="13" text-anchor="end">Metal, MSL 3</text>
+<path class="s1" d="M190.0,122.0 h59.5 a4,4 0 0 1 4,4 v10.0 a4,4 0 0 1 -4,4 h-59.5 z"/>
+<text class="t1" x="259.5" y="135.5" font-size="11.5">444 µs</text>
+<text class="t1" x="178" y="161.5" font-size="13" text-anchor="end">Vulkan (MoltenVK)</text>
+<path class="s1" d="M190.0,148.0 h100.8 a4,4 0 0 1 4,4 v10.0 a4,4 0 0 1 -4,4 h-100.8 z"/>
+<text class="t1" x="300.8" y="161.5" font-size="11.5">734 µs</text>
+<text class="t1" x="178" y="187.5" font-size="13" text-anchor="end">CPU, Accelerate</text>
+<path class="s2" d="M190.0,174.0 h124.2 a4,4 0 0 1 4,4 v10.0 a4,4 0 0 1 -4,4 h-124.2 z"/>
+<text class="t1" x="324.2" y="187.5" font-size="11.5">897 µs</text>
+<text class="t1" x="178" y="213.5" font-size="13" text-anchor="end">CPU, Java</text>
+<path class="s2" d="M190.0,200.0 h428.3 a4,4 0 0 1 4,4 v10.0 a4,4 0 0 1 -4,4 h-428.3 z"/>
+<text class="t1" x="628.3" y="213.5" font-size="11.5">3.0 ms</text>
+</svg>
